@@ -21,3 +21,5 @@ esp8266/build
 tests/test-diskii
 testharness
 *.lck
+tests/test-cpu816
+tests/ss816/

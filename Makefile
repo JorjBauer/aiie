@@ -59,6 +59,7 @@ TEENSY_SDIMAGE ?= AIIE.HEX
 # board in bootloader mode (you may need to press the button on the Teensy).
 PORT          ?=
 
+.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck
 .PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage
 
 all:
@@ -256,6 +257,30 @@ SOUNDSPEECHTEST_FLAGS = $(VIDEO7TEST_FLAGS)
 test-soundspeech: $(SOUNDSPEECHTEST_SRCS) apple/sc01params.h
 	g++ $(SOUNDSPEECHTEST_FLAGS) $(SOUNDSPEECHTEST_SRCS) -o tests/test-soundspeech
 	./tests/test-soundspeech
+
+# The 65C816 (cpu816.cpp), for the IIgs
+cpu816: cpu816.o
+	@echo "cpu816.o is up to date"
+
+# The 65C816 against the SingleStepTests suite: see tests/test-cpu816.cpp.
+# The suite is 512 files, 500MB gzipped, and is downloaded on demand via
+# "fetch-ss816" which puts it in $(SS816_DIR). test-cpu816 runs the tests
+#   make test-cpu816 ARGS="-o a9,bd -m n -f 3"
+SS816_DIR ?= tests/ss816
+CPU816TEST_SRCS = tests/test-cpu816.cpp cpu816.cpp
+
+tests/test-cpu816: $(CPU816TEST_SRCS) cpu816.h
+	g++ -Wall -g -O2 -I . $(CPU816TEST_SRCS) -lz -o tests/test-cpu816
+
+fetch-ss816:
+	./util/fetch-ss816.sh $(SS816_DIR)
+
+test-cpu816: tests/test-cpu816
+	./tests/test-cpu816 -q -d $(SS816_DIR) $(ARGS)
+
+test-cpu816-selfcheck: tests/test-cpu816
+	./tests/test-cpu816 -q -z -d $(SS816_DIR)
+	./tests/test-cpu816 -q -t -d $(SS816_DIR) -n 1000
 
 # hd32.rom, mouse.rom and parallel.rom are the card ROMs assembled from
 # apple/hd32rom.s, apple/mouserom.s and apple/parallelrom.s. The assembled
