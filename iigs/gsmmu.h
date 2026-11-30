@@ -1,0 +1,127 @@
+#ifndef __GSMMU_H
+#define __GSMMU_H
+
+#include <stdint.h>
+
+#include "cpu816.h"
+
+// The IIgs memory map: fast RAM in banks $00 to $0F (ROM 3 has 1MB on
+// the board), the Mega II's slow RAM in $E0 and $E1, and the ROM in
+// $FC to $FF. Banks $00/$01 and $E0/$E1 also carry the //e: the I/O
+// page, the internal slot ROMs, the language card, and the aux-memory
+// switches.
+//
+// This is a first cut, so the ROM can run headless and we can see
+// what hardware needs to be written next. Anything at $C0xx we don't
+// handle yet goes to unhandledIO, so the harness can report it.
+//
+// FIXME: no slot cards, no interrupts, no ADB microcontroller, no IWM,
+// no SCC. The clock chip finishes every transfer at once and returns 0.
+
+// SHADOW ($C035): a set bit turns that shadowing off
+#define SHAD_TXTPG1   0x01   // text page 1, banks $00 and $01
+#define SHAD_HIRESPG1 0x02   // hi-res page 1, banks $00 and $01
+#define SHAD_HIRESPG2 0x04   // hi-res page 2, banks $00 and $01
+#define SHAD_SHR      0x08   // super hi-res, bank $01 $2000-$9FFF
+#define SHAD_AUXHIRES 0x10   // the hi-res pages in bank $01
+#define SHAD_TXTPG2   0x20   // text page 2 (ROM 3 only)
+#define SHAD_IOLC     0x40   // I/O and language card in banks $00/$01
+
+// CYAREG ($C036)
+#define CYA_FAST      0x80   // 2.8MHz when set, 1MHz when clear
+
+class GSMMU : public Bus816 {
+ public:
+  GSMMU();
+  virtual ~GSMMU();
+
+  // A 256K ROM 3 image, banks $FC to $FF in that order. Returns false
+  // for any other size.
+  bool loadROM(const uint8_t *data, uint32_t len);
+
+  // The machine's RESET line: the //e switches and the IIgs registers go
+  // back to their power-on values. RAM is left alone.
+  void Reset();
+
+  virtual uint8_t read(uint32_t addr, uint8_t kind);
+  virtual void write(uint32_t addr, uint8_t val, uint8_t kind);
+
+  // Reads RAM or ROM by bank with no side effects, for the harness and
+  // (later) the debugger. The I/O page reads as 0.
+  uint8_t peek(uint32_t addr);
+
+  // All unhandled $C0xx access: the register, whether it's a write,
+  // and the value written.
+  void (*unhandledIO)(uint8_t reg, bool isWrite, uint8_t val);
+
+  // The 14.31818MHz master clock. A fast cycle is 5 ticks, a slow one
+  // (the Mega II's 1.023MHz) is 14.
+  //
+  // FIXME: a slow cycle should also wait to line up with the Mega II's
+  // clock, and fast RAM needs its refresh cycles. Neither is here yet.
+  int64_t ticks;
+
+  // The address of the last opcode fetch, i.e. the instruction running
+  uint32_t lastOpcode;
+
+  uint8_t keyLatch;   // bit 7 is the strobe
+
+ public:
+  // Memory
+  uint8_t *fastRam;   // banks $00-$0F
+  uint8_t *slowRam;   // banks $E0-$E1
+  uint8_t *rom;       // banks $FC-$FF
+
+  // The //e's switches (the Mega II's)
+  bool store80, ramrd, ramwrt, intcxrom, altzp, slotc3rom;
+  bool col80, altchar, text, mixed, page2, hires, dhires;
+
+  // The language card
+  bool lcRam;         // reads come from RAM, not ROM
+  bool lcBank2;       // $D000-$DFFF is bank 2
+  bool lcWrite;       // writes go to RAM
+  bool lcPreWrite;    // one odd read so far (UTA2E p. 5-23)
+
+  // The IIgs's own registers
+  uint8_t shadow;     // $C035
+  uint8_t cyareg;     // $C036
+  uint8_t newvideo;   // $C029
+  uint8_t textcol;    // $C022
+  uint8_t border;     // $C034, low nibble
+  uint8_t clockctl;   // $C034, high nibble
+  uint8_t clockdata;  // $C033
+  uint8_t slotromsel; // $C02D
+  uint8_t langsel;    // $C02B
+  uint8_t inten;      // $C041
+  uint8_t diskreg;    // $C031
+  uint8_t vgcint;     // $C023
+  uint8_t monochrome; // $C021
+
+  // The sound GLU and the DOC's 64K of sound RAM
+  uint8_t soundctl;
+  uint16_t soundaddr;
+  uint8_t sounddata;  // a read returns the last byte latched
+  uint8_t docRegs[256];
+  uint8_t *docRam;
+
+ protected:
+  bool slowAccess(uint8_t bank, uint16_t a);
+  void tick(bool slow);
+
+  uint8_t *ramFor(uint8_t bank, uint16_t a, bool isWrite);
+  uint8_t *lcRamFor(uint8_t bank, uint16_t a);
+  void shadowWrite(uint8_t physBank, uint16_t a, uint8_t v);
+
+  uint8_t ioRead(uint8_t reg);
+  void ioWrite(uint8_t reg, uint8_t v);
+  void lcSwitch(uint8_t reg, bool isWrite);
+  uint8_t stateReg();
+  uint8_t soundRead();
+  void soundWrite(uint8_t v);
+
+  int64_t megaCycles() { return ticks / 14; }
+  uint16_t vertCount();
+  bool inVBL();
+};
+
+#endif

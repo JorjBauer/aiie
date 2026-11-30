@@ -1,0 +1,221 @@
+// test-gsrom: runs a IIgs ROM 3 image headless and reports how far it got.
+//
+// It resets the 65816 into the ROM, runs it for a number of cycles, and
+// then prints the I/O registers the ROM used that GSMMU doesn't handle
+// yet, where the CPU spent its time, the last instructions it ran, and the
+// 40- or 80-column text screen. With -e it's a test: it exits 0 only if
+// that text is on the screen.
+//
+// The ROM isn't in the tree. ROM 3 comes as two chips, 341-0728 (banks
+// $FC-$FD) and 341-0748 (banks $FE-$FF); cat them together in that order
+// to get the 256K image. A dump of 341-0748 read with its top address
+// line the usual way has its two 64K halves swapped: bank $FF has to end
+// with the reset vector ($FA62 at $FF/FFFC).
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <map>
+#include <string>
+#include <vector>
+#include <algorithm>
+
+#include "cpu816.h"
+#include "filemanager.h"
+#include "iigs/gsmmu.h"
+
+// cpu816.cpp's Serialize() writes through this; nothing here does
+FileManager *g_filemanager = NULL;
+
+static Cpu816 cpu;
+static GSMMU mmu;
+
+struct IOUse {
+  long count;
+  uint32_t firstPC;
+  uint8_t lastVal;
+};
+static std::map<uint16_t, IOUse> ioUses;   // reg | 0x100 for a write
+
+static void logIO(uint8_t reg, bool isWrite, uint8_t val)
+{
+  uint16_t key = reg | (isWrite ? 0x100 : 0);
+  std::map<uint16_t, IOUse>::iterator it = ioUses.find(key);
+  if (it == ioUses.end()) {
+    IOUse u;
+    u.count = 1;
+    u.firstPC = mmu.lastOpcode;
+    u.lastVal = val;
+    ioUses[key] = u;
+  } else {
+    it->second.count++;
+    it->second.lastVal = val;
+  }
+}
+
+// The //e text screen's row addresses
+static uint16_t rowBase(int row)
+{
+  return 0x0400 + 0x80 * (row % 8) + 0x28 * (row / 8);
+}
+
+// A screen byte as ASCII. $00-$3F are inverse and $80-$FF normal. With
+// ALTCHAR off, $40-$7F flash (and $60-$7F are the symbols); with it on,
+// $40-$5F are MouseText, which we show as '#'.
+static char screenChar(uint8_t c)
+{
+  if (c >= 0x40 && c < 0x80) {
+    if (mmu.altchar && c < 0x60) return '#';
+    if (!mmu.altchar && c >= 0x60) c -= 0x40;
+  }
+  c &= 0x7F;
+  if (c < 0x20) c += 0x40;
+  return (c < 0x7F) ? c : ' ';
+}
+
+// The text page as the Mega II shows it: $E0 (and $E1 for 80 columns)
+static std::vector<std::string> screen()
+{
+  std::vector<std::string> rows;
+  uint32_t page = (mmu.page2 && !mmu.store80) ? 0x0400 : 0;
+  for (int r = 0; r < 24; r++) {
+    std::string s;
+    uint16_t b = rowBase(r) + page;
+    for (int c = 0; c < 40; c++) {
+      if (mmu.col80)
+        s += screenChar(mmu.slowRam[0x10000 + b + c]);
+      s += screenChar(mmu.slowRam[b + c]);
+    }
+    rows.push_back(s);
+  }
+  return rows;
+}
+
+static void usage(const char *me)
+{
+  fprintf(stderr,
+          "usage: %s -r rom [-c millions] [-e text] [-t n] [-q]\n"
+          "  -r  the 256K ROM 3 image\n"
+          "  -c  millions of CPU cycles to run (default 30)\n"
+          "  -e  exit 0 only if this text is on the screen\n"
+          "  -t  instructions to show from the end of the run (default 24)\n"
+          "  -q  just the screen and the verdict\n",
+          me);
+  exit(2);
+}
+
+int main(int argc, char *argv[])
+{
+  const char *romPath = NULL;
+  const char *expect = NULL;
+  long millions = 30;
+  int traceLen = 24;
+  bool quiet = false;
+  int ch;
+
+  while ((ch = getopt(argc, argv, "r:c:e:t:q")) != -1) {
+    switch (ch) {
+    case 'r': romPath = optarg; break;
+    case 'c': millions = atol(optarg); break;
+    case 'e': expect = optarg; break;
+    case 't': traceLen = atoi(optarg); break;
+    case 'q': quiet = true; break;
+    default: usage(argv[0]);
+    }
+  }
+  if (!romPath) usage(argv[0]);
+
+  FILE *f = fopen(romPath, "rb");
+  if (!f) { perror(romPath); return 2; }
+  std::vector<uint8_t> img(0x40001);
+  size_t len = fread(&img[0], 1, img.size(), f);
+  fclose(f);
+  if (!mmu.loadROM(&img[0], len)) {
+    fprintf(stderr, "%s: %lu bytes; a ROM 3 image is 262144\n", romPath,
+            (unsigned long)len);
+    return 2;
+  }
+  if (mmu.rom[0x3FFFC] != 0x62 || mmu.rom[0x3FFFD] != 0xFA) {
+    fprintf(stderr, "%s: bank $FF doesn't end with the reset vector $FA62; "
+            "are its 64K halves swapped?\n", romPath);
+    return 2;
+  }
+
+  mmu.unhandledIO = logIO;
+  cpu.SetBus(&mmu);
+  cpu.Reset();
+
+  // Where the time went, a page (256 bytes) at a time, and the last few
+  // instructions
+  std::map<uint32_t, long> pages;
+  std::vector<uint32_t> trace(traceLen > 0 ? traceLen : 1);
+  long steps = 0;
+  int64_t limit = (int64_t)millions * 1000000;
+
+  while (cpu.cycles < limit && !cpu.stopped) {
+    uint32_t pc = ((uint32_t)cpu.pbr << 16) | cpu.pc;
+    trace[steps % trace.size()] = pc;
+    pages[pc >> 8]++;
+    cpu.step();
+    steps++;
+  }
+
+  if (!quiet) {
+    printf("ran %ld instructions, %lld cycles (%.2f emulated seconds)%s\n",
+           steps, (long long)cpu.cycles, mmu.ticks / 14318180.0,
+           cpu.stopped ? "; STP" : "");
+    printf("PC %02X/%04X  A %04X X %04X Y %04X S %04X D %04X DB %02X P %02X %s\n",
+           cpu.pbr, cpu.pc, cpu.a, cpu.x, cpu.y, cpu.sp, cpu.d, cpu.dbr,
+           cpu.flags, cpu.emulation ? "E" : "N");
+
+    printf("\nunhandled I/O (register, first PC, count, last value written):\n");
+    for (std::map<uint16_t, IOUse>::iterator it = ioUses.begin();
+         it != ioUses.end(); ++it) {
+      bool w = it->first & 0x100;
+      printf("  %s $C0%02X  first at %02X/%04X  x%ld",
+             w ? "write" : "read ", it->first & 0xFF,
+             it->second.firstPC >> 16, it->second.firstPC & 0xFFFF,
+             it->second.count);
+      if (w) printf("  ($%02X)", it->second.lastVal);
+      printf("\n");
+    }
+
+    std::vector<std::pair<long, uint32_t> > hot;
+    for (std::map<uint32_t, long>::iterator it = pages.begin(); it != pages.end(); ++it)
+      hot.push_back(std::make_pair(it->second, it->first));
+    std::sort(hot.rbegin(), hot.rend());
+    printf("\nbusiest pages (instructions):\n");
+    for (size_t i = 0; i < hot.size() && i < 8; i++)
+      printf("  %02X/%02Xxx  %ld\n", hot[i].second >> 8, hot[i].second & 0xFF,
+             hot[i].first);
+
+    printf("\nlast instructions:\n ");
+    long n = steps < (long)trace.size() ? steps : (long)trace.size();
+    for (long i = steps - n; i < steps; i++) {
+      uint32_t pc = trace[i % trace.size()];
+      printf(" %02X/%04X", pc >> 16, pc & 0xFFFF);
+      if ((i - (steps - n)) % 8 == 7) printf("\n ");
+    }
+    printf("\n\nvideo: %s%s%s%s, NEWVIDEO $%02X, SHADOW $%02X, CYAREG $%02X\n",
+           mmu.text ? "TEXT" : "GRAPHICS", mmu.col80 ? " 80COL" : "",
+           mmu.mixed ? " MIXED" : "", mmu.hires ? " HIRES" : "",
+           mmu.newvideo, mmu.shadow, mmu.cyareg);
+  }
+
+  std::vector<std::string> rows = screen();
+  bool found = false;
+  printf("+%s+\n", std::string(rows[0].size(), '-').c_str());
+  for (size_t i = 0; i < rows.size(); i++) {
+    printf("|%s|\n", rows[i].c_str());
+    if (expect && rows[i].find(expect) != std::string::npos) found = true;
+  }
+  printf("+%s+\n", std::string(rows[0].size(), '-').c_str());
+
+  if (expect) {
+    printf("%s: \"%s\"\n", found ? "found" : "NOT FOUND", expect);
+    return found ? 0 : 1;
+  }
+  return 0;
+}

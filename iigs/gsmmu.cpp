@@ -1,0 +1,478 @@
+#include <stdlib.h>
+#include <string.h>
+
+#include "gsmmu.h"
+
+// bank selector offsets
+#define ROM_BANK_FF 0x30000   // bank $FF's offset in rom[]
+#define BANK1       0x10000   // bank $01 in fastRam[], $E1 in slowRam[]
+
+GSMMU::GSMMU()
+{
+  fastRam = (uint8_t *)calloc(16, 0x10000);
+  slowRam = (uint8_t *)calloc(2, 0x10000);
+  rom = (uint8_t *)calloc(4, 0x10000);
+  docRam = (uint8_t *)calloc(1, 0x10000);
+  unhandledIO = NULL;
+  ticks = 0;
+  lastOpcode = 0;
+  Reset();
+}
+
+GSMMU::~GSMMU()
+{
+  free(fastRam);
+  free(slowRam);
+  free(rom);
+  free(docRam);
+}
+
+bool GSMMU::loadROM(const uint8_t *data, uint32_t len)
+{
+  if (len != 4 * 0x10000)
+    return false;
+  memcpy(rom, data, len);
+  return true;
+}
+
+void GSMMU::Reset()
+{
+  store80 = ramrd = ramwrt = intcxrom = altzp = slotc3rom = false;
+  col80 = altchar = mixed = page2 = hires = dhires = false;
+  text = true;
+
+  // As on the //e: ROM reads, RAM writes, bank 2
+  lcRam = false;
+  lcBank2 = true;
+  lcWrite = true;
+  lcPreWrite = false;
+
+  shadow = 0;
+  cyareg = CYA_FAST;
+  newvideo = 0;
+  textcol = 0xF0;
+  border = 0;
+  clockctl = 0;
+  clockdata = 0;
+  slotromsel = 0;
+  langsel = 0;
+  inten = 0;
+  diskreg = 0;
+  vgcint = 0;
+  monochrome = 0;
+
+  soundctl = 0;
+  soundaddr = 0;
+  sounddata = 0;
+  memset(docRegs, 0, sizeof(docRegs));
+
+  keyLatch = 0;
+}
+
+uint8_t GSMMU::peek(uint32_t addr)
+{
+  uint8_t bank = addr >> 16;
+  if (bank <= 0x0F) return fastRam[addr];
+  if (bank == 0xE0 || bank == 0xE1) return slowRam[addr & 0x1FFFF];
+  if (bank >= 0xFC) return rom[addr - 0xFC0000];
+  return 0xFF;
+}
+
+// ---- timing ----------------------------------------------------------------
+
+// The CPU slows to the Mega II's 1MHz for slow RAM, for the I/O page,
+// and for everything when CYAREG's speed bit is off
+bool GSMMU::slowAccess(uint8_t bank, uint16_t a)
+{
+  if (!(cyareg & CYA_FAST)) return true;
+  if (bank == 0xE0 || bank == 0xE1) return true;
+  if (bank <= 0x01 && !(shadow & SHAD_IOLC) && a >= 0xC000 && a < 0xC100)
+    return true;
+  return false;
+}
+
+void GSMMU::tick(bool slow)
+{
+  ticks += slow ? 14 : 5;
+}
+
+uint16_t GSMMU::vertCount()
+{
+  // 262 lines of 65 Mega II cycles. The counter runs $100 to $1FF and
+  // then $0FA to $0FF; the picture is $100 to $1BF.
+  int line = (megaCycles() / 65) % 262;
+  if (line < 256) return 0x100 + line;
+  return 0xFA + (line - 256);
+}
+
+bool GSMMU::inVBL()
+{
+  return ((megaCycles() / 65) % 262) >= 192;
+}
+
+// ---- the //e's RAM ---------------------------------------------------------
+
+// RAM in banks $00/$01/$E0/$E1 below the I/O page (and above it, when
+// banks $00/$01 have the I/O and language card turned off). In banks $00
+// and $E0 the //e's aux switches pick main or aux memory, as on a //e;
+// banks $01 and $E1 are always aux.
+uint8_t *GSMMU::ramFor(uint8_t bank, uint16_t a, bool isWrite)
+{
+  uint8_t *base = (bank >= 0xE0) ? slowRam : fastRam;
+  if (bank & 1)
+    return base + BANK1 + a;
+
+  bool aux;
+  if (a >= 0xC000)
+    aux = false;
+  else if (a < 0x0200)
+    aux = altzp;
+  else if (store80 && a >= 0x0400 && a < 0x0800)
+    aux = page2;
+  else if (store80 && hires && a >= 0x2000 && a < 0x4000)
+    aux = page2;
+  else
+    aux = isWrite ? ramwrt : ramrd;
+  return base + (aux ? BANK1 : 0) + a;
+}
+
+// The language card's RAM. As on the //e, its $D000 bank 2 is the RAM
+// under $C000-$CFFF, and ALTZP moves banks $00 and $E0 to aux.
+uint8_t *GSMMU::lcRamFor(uint8_t bank, uint16_t a)
+{
+  uint8_t *base = (bank >= 0xE0) ? slowRam : fastRam;
+  bool aux = (bank & 1) || altzp;
+  uint16_t off = a;
+  if (a < 0xE000 && lcBank2)
+    off = a - 0x1000;
+  return base + (aux ? BANK1 : 0) + off;
+}
+
+// A write to bank $00 or $01 also lands in $E0 or $E1 if SHADOW says that
+// part of memory is shadowed: that's where the video comes from
+void GSMMU::shadowWrite(uint8_t physBank, uint16_t a, uint8_t v)
+{
+  bool sh = false;
+  if (a >= 0x0400 && a < 0x0800)
+    sh = !(shadow & SHAD_TXTPG1);
+  else if (a >= 0x0800 && a < 0x0C00)
+    sh = !(shadow & SHAD_TXTPG2);
+  else if (a >= 0x2000 && a < 0x4000)
+    sh = physBank == 0 ? !(shadow & SHAD_HIRESPG1)
+      : ((!(shadow & SHAD_HIRESPG1) && !(shadow & SHAD_AUXHIRES)) ||
+         !(shadow & SHAD_SHR));
+  else if (a >= 0x4000 && a < 0x6000)
+    sh = physBank == 0 ? !(shadow & SHAD_HIRESPG2)
+      : ((!(shadow & SHAD_HIRESPG2) && !(shadow & SHAD_AUXHIRES)) ||
+         !(shadow & SHAD_SHR));
+  else if (a >= 0x6000 && a < 0xA000)
+    sh = (physBank == 1) && !(shadow & SHAD_SHR);
+  if (sh)
+    slowRam[(physBank ? BANK1 : 0) + a] = v;
+}
+
+// ---- the bus ---------------------------------------------------------------
+
+uint8_t GSMMU::read(uint32_t addr, uint8_t kind)
+{
+  uint8_t bank = addr >> 16;
+  uint16_t a = addr & 0xFFFF;
+
+  // An internal cycle: nothing answers it, so it can't touch a switch
+  if (!(kind & (B816_VDA | B816_VPA | B816_VPB))) {
+    tick(false);
+    return 0xFF;
+  }
+  if ((kind & B816_OPCODE) == B816_OPCODE)
+    lastOpcode = addr;
+
+  tick(slowAccess(bank, a));
+
+  if (bank <= 0x01 || bank == 0xE0 || bank == 0xE1) {
+    bool mega = bank >= 0xE0;
+    bool iolc = mega || !(shadow & SHAD_IOLC);
+    if (iolc && a >= 0xC000) {
+      // With the I/O and language card on, the interrupt vectors always
+      // come from ROM, whatever the language card is set to
+      if ((kind & B816_VPB) && a >= 0xFFE0)
+        return rom[ROM_BANK_FF + a];
+      if (a < 0xC100)
+        return ioRead(a & 0xFF);
+      if (a < 0xD000) {
+        // The slot ROMs. There are no cards yet, so a slot set to its
+        // card reads as $FF.
+        // FIXME: should be the floating bus
+        if (!intcxrom && a < 0xC800) {
+          uint8_t slot = (a >> 8) & 7;
+          bool card = (slot == 3) ? slotc3rom : (slotromsel & (1 << slot));
+          if (card) return 0xFF;
+        }
+        return rom[ROM_BANK_FF + a];
+      }
+      if (lcRam)
+        return *lcRamFor(bank, a);
+      return rom[ROM_BANK_FF + a];
+    }
+    return *ramFor(bank, a, false);
+  }
+  if (bank <= 0x0F) return fastRam[addr];
+  if (bank >= 0xFC) return rom[addr - 0xFC0000];
+  // Nothing in this bank
+  return 0xFF;
+}
+
+void GSMMU::write(uint32_t addr, uint8_t val, uint8_t kind)
+{
+  uint8_t bank = addr >> 16;
+  uint16_t a = addr & 0xFFFF;
+
+  // The emulation-mode read-modify-write cycle writes the old byte back
+  // with VDA low. We let it go by, as with any cycle without VDA.
+  // FIXME: check on a real IIgs whether INC $C030 clicks twice
+  if (!(kind & B816_VDA)) {
+    tick(false);
+    return;
+  }
+
+  tick(slowAccess(bank, a));
+
+  if (bank <= 0x01 || bank == 0xE0 || bank == 0xE1) {
+    bool mega = bank >= 0xE0;
+    bool iolc = mega || !(shadow & SHAD_IOLC);
+    if (iolc && a >= 0xC000) {
+      if (a < 0xC100)
+        ioWrite(a & 0xFF, val);
+      else if (a >= 0xD000 && lcWrite)
+        *lcRamFor(bank, a) = val;
+      return;
+    }
+    uint8_t *p = ramFor(bank, a, true);
+    *p = val;
+    if (!mega)
+      shadowWrite((p - fastRam) >> 16, a, val);
+    return;
+  }
+  // FIXME: CYAREG bit 4 shadows every bank, not only $00 and $01
+  if (bank <= 0x0F) fastRam[addr] = val;
+}
+
+// ---- the I/O page ----------------------------------------------------------
+
+#define BIT7(x) ((x) ? 0x80 : 0x00)
+
+uint8_t GSMMU::ioRead(uint8_t reg)
+{
+  // The //e's status reads put the keyboard latch in the low 7 bits
+  uint8_t key = keyLatch & 0x7F;
+
+  if (reg < 0x10)
+    return keyLatch;
+  if (reg >= 0x80 && reg < 0x90) {
+    lcSwitch(reg, false);
+    return 0;
+  }
+  if (reg >= 0x50 && reg < 0x60) {
+    ioWrite(reg, 0);   // the video switches answer reads *and* writes
+    return 0;
+  }
+  // The ROM's interrupt vectors point into $C071-$C07F, so those read
+  // from the ROM under them
+  if (reg >= 0x71 && reg < 0x80)
+    return rom[ROM_BANK_FF + 0xC000 + reg];
+
+  switch (reg) {
+  case 0x10:
+    keyLatch &= 0x7F;
+    return key;
+  case 0x11: return BIT7(lcBank2) | key;
+  case 0x12: return BIT7(lcRam) | key;
+  case 0x13: return BIT7(ramrd) | key;
+  case 0x14: return BIT7(ramwrt) | key;
+  case 0x15: return BIT7(intcxrom) | key;
+  case 0x16: return BIT7(altzp) | key;
+  case 0x17: return BIT7(slotc3rom) | key;
+  case 0x18: return BIT7(store80) | key;
+  // On the IIgs bit 7 is set during the blank (the opposite of a //e)
+  case 0x19: return BIT7(inVBL()) | key;
+  case 0x1A: return BIT7(text) | key;
+  case 0x1B: return BIT7(mixed) | key;
+  case 0x1C: return BIT7(page2) | key;
+  case 0x1D: return BIT7(hires) | key;
+  case 0x1E: return BIT7(altchar) | key;
+  case 0x1F: return BIT7(col80) | key;
+
+  case 0x21: return monochrome;
+  case 0x22: return textcol;
+  case 0x23: return vgcint;
+  case 0x29: return newvideo;
+  case 0x2B: return langsel;
+  case 0x2D: return slotromsel;
+  case 0x2E: return vertCount() >> 1;
+  case 0x2F: {
+    int h = megaCycles() % 65;
+    return ((vertCount() & 1) ? 0x80 : 0) | (h ? 0x3F + h : 0);
+  }
+  case 0x30: return 0;   // the speaker: FIXME, no sound yet
+  case 0x31: return diskreg;
+  case 0x33: return clockdata;
+  case 0x34: return clockctl | border;
+  case 0x35: return shadow;
+  case 0x36: return cyareg;
+  case 0x3C: return soundctl;   // bit 7 (DOC busy) is never set
+  case 0x3D: return soundRead();
+  case 0x3E: return soundaddr & 0xFF;
+  case 0x3F: return soundaddr >> 8;
+  case 0x41: return inten;
+  case 0x46: return 0;   // INTFLAG: no interrupts yet
+  case 0x60: case 0x61: case 0x62: case 0x63:   // buttons, none down
+  case 0x64: case 0x65: case 0x66: case 0x67:   // paddles, timed out
+  case 0x70:
+    return 0;
+  case 0x68: return stateReg();
+  }
+
+  if (unhandledIO) unhandledIO(reg, false, 0);
+  return 0;
+}
+
+void GSMMU::ioWrite(uint8_t reg, uint8_t v)
+{
+  if (reg >= 0x10 && reg < 0x20) {
+    keyLatch &= 0x7F;
+    return;
+  }
+  if (reg >= 0x80 && reg < 0x90) {
+    lcSwitch(reg, true);
+    return;
+  }
+
+  switch (reg) {
+  case 0x00: store80 = false; return;
+  case 0x01: store80 = true; return;
+  case 0x02: ramrd = false; return;
+  case 0x03: ramrd = true; return;
+  case 0x04: ramwrt = false; return;
+  case 0x05: ramwrt = true; return;
+  case 0x06: intcxrom = false; return;
+  case 0x07: intcxrom = true; return;
+  case 0x08: altzp = false; return;
+  case 0x09: altzp = true; return;
+  case 0x0A: slotc3rom = false; return;
+  case 0x0B: slotc3rom = true; return;
+  case 0x0C: col80 = false; return;
+  case 0x0D: col80 = true; return;
+  case 0x0E: altchar = false; return;
+  case 0x0F: altchar = true; return;
+
+  case 0x21: monochrome = v; return;
+  case 0x22: textcol = v; return;
+  case 0x23: vgcint = (vgcint & 0xF0) | (v & 0x0F); return;
+  case 0x29: newvideo = v; return;
+  case 0x2B: langsel = v; return;
+  case 0x2D: slotromsel = v & 0xF6; return;
+  case 0x30: return;   // the speaker
+  case 0x31: diskreg = v; return;
+  case 0x32: vgcint &= ~(v & 0x60); return;
+  case 0x33: clockdata = v; return;
+  case 0x34:
+    // Bit 7 starts a clock chip transfer and stays set until it's complete.
+    // We don't have the chip yet, so every transfer is done at once.
+    // FIXME: the clock and its battery RAM
+    border = v & 0x0F;
+    clockctl = v & 0x70;
+    return;
+  case 0x35: shadow = v; return;
+  case 0x36: cyareg = v; return;
+  case 0x3C: soundctl = v & 0x7F; return;
+  case 0x3D: soundWrite(v); return;
+  case 0x3E: soundaddr = (soundaddr & 0xFF00) | v; return;
+  case 0x3F: soundaddr = (soundaddr & 0x00FF) | (v << 8); return;
+  case 0x41: inten = v & 0x1F; return;
+  case 0x47: return;   // clear the VBL and quarter-second interrupts
+
+  case 0x50: text = false; return;
+  case 0x51: text = true; return;
+  case 0x52: mixed = false; return;
+  case 0x53: mixed = true; return;
+  case 0x54: page2 = false; return;
+  case 0x55: page2 = true; return;
+  case 0x56: hires = false; return;
+  case 0x57: hires = true; return;
+  case 0x58: case 0x59: case 0x5A: case 0x5B: case 0x5C: case 0x5D:
+    return;   // annunciators 0-2
+  case 0x5E: dhires = true; return;
+  case 0x5F: dhires = false; return;
+
+  case 0x68: {
+    altzp = v & 0x80;
+    page2 = v & 0x40;
+    ramrd = v & 0x20;
+    ramwrt = v & 0x10;
+    lcRam = !(v & 0x08);
+    lcBank2 = v & 0x04;
+    intcxrom = v & 0x01;
+    return;
+  }
+  case 0x70: return;   // paddle trigger
+  }
+
+  if (unhandledIO) unhandledIO(reg, true, v);
+}
+
+// STATEREG ($C068): the //e state the IIgs firmware saves and restores.
+// Bit 1 (ROMBANK) is always 0.
+uint8_t GSMMU::stateReg()
+{
+  return BIT7(altzp) | (page2 ? 0x40 : 0) | (ramrd ? 0x20 : 0) |
+    (ramwrt ? 0x10 : 0) | (lcRam ? 0 : 0x08) | (lcBank2 ? 0x04 : 0) |
+    (intcxrom ? 0x01 : 0);
+}
+
+// $C080-$C08F, as on the //e (UTA2E pp. 5-23). Two odd reads in a row
+// turn on writes; an even access turns them off; a write in between
+// starts the count over.
+void GSMMU::lcSwitch(uint8_t reg, bool isWrite)
+{
+  if (!(reg & 1)) {
+    lcPreWrite = false;
+    lcWrite = false;
+  }
+  if (isWrite) {
+    lcPreWrite = false;
+  } else if (reg & 1) {
+    if (lcPreWrite)
+      lcWrite = true;
+    else
+      lcPreWrite = true;
+  }
+  lcRam = ((reg & 3) == 0 || (reg & 3) == 3);
+  lcBank2 = !(reg & 8);
+}
+
+// The sound GLU. SOUNDCTL bit 6 picks the DOC's RAM over its registers
+// and bit 5 increments the address after each access. A read returns
+// what the previous read latched, so the first read after setting the
+// address is a dummy.
+//
+// FIXME: the DOC itself, its oscillators and its interrupt
+uint8_t GSMMU::soundRead()
+{
+  uint8_t v = sounddata;
+  if (soundctl & 0x40)
+    sounddata = docRam[soundaddr];
+  else
+    sounddata = docRegs[soundaddr & 0xFF];
+  if (soundctl & 0x20)
+    soundaddr++;
+  return v;
+}
+
+void GSMMU::soundWrite(uint8_t v)
+{
+  if (soundctl & 0x40)
+    docRam[soundaddr] = v;
+  else
+    docRegs[soundaddr & 0xFF] = v;
+  if (soundctl & 0x20)
+    soundaddr++;
+}

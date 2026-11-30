@@ -59,7 +59,7 @@ TEENSY_SDIMAGE ?= AIIE.HEX
 # board in bootloader mode (you may need to press the button on the Teensy).
 PORT          ?=
 
-.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck
+.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom
 .PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage
 
 all:
@@ -281,6 +281,18 @@ test-cpu816: tests/test-cpu816
 test-cpu816-selfcheck: tests/test-cpu816
 	./tests/test-cpu816 -q -z -d $(SS816_DIR)
 	./tests/test-cpu816 -q -t -d $(SS816_DIR) -n 1000
+
+# The IIgs ROM 3, headless: see tests/test-gsrom.cpp.
+#    make test-gsrom ROM=/path/to/rom3.bin
+# With EXPECT="text" it's a test, passing only if that's on the screen.
+GSROMTEST_SRCS = tests/test-gsrom.cpp iigs/gsmmu.cpp cpu816.cpp
+
+tests/test-gsrom: $(GSROMTEST_SRCS) cpu816.h iigs/gsmmu.h
+	g++ -Wall -g -O2 -I . $(GSROMTEST_SRCS) -o tests/test-gsrom
+
+test-gsrom: tests/test-gsrom
+	@if [ -z "$(ROM)" ]; then echo "usage: make test-gsrom ROM=/path/to/rom3.bin [EXPECT=text]"; exit 2; fi
+	./tests/test-gsrom -r "$(ROM)" $(if $(EXPECT),-e "$(EXPECT)") $(ARGS)
 
 # hd32.rom, mouse.rom and parallel.rom are the card ROMs assembled from
 # apple/hd32rom.s, apple/mouserom.s and apple/parallelrom.s. The assembled
