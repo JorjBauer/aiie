@@ -10,13 +10,17 @@
 // figured out what to do about the rom yet so give it a path to a ROM 3
 // image (see tests/test-gsrom.cpp where I built it from two chip dumps).
 //
-//   ./aiie-gs-sdl -r rom3.bin
+//   ./aiie-gs-sdl -r rom3.bin [-d disk.po]
+//
+// With -d, the image goes in aiie's HD32 hard-disk card in slot 7 (ROM
+// 3 sets slot 7 to "Your Card" by default), so the ROM's slot scan
+// boots from it.
 //
 // The keyboard emulates a US ADB keyboard: Command is the Mac's
 // Command key, Option is Option, and F12 is Reset (with Control, as
 // on the IIgs).
 //
-// FIXME: no mouse, no sound, and no disks yet.
+// FIXME: no mouse, no sound, and no floppy or 3.5" drives yet.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,21 +32,20 @@
 #include <SDL.h>
 
 #include "cpu816.h"
-#include "filemanager.h"
+#include "globals.h"
 #include "physicaldisplay.h"
 #include "sdl-display.h"
 #include "appledisplay.h"   // c_black and the display types
 #include "iigs/gsmmu.h"
 #include "iigs/gsdisplay.h"
+#include "nix/nix-filemanager.h"
+#include "apple/hd32.h"
 
 // What SDLDisplay reads from aiie-sdl's globals. RA8875 (800x480) is
 // aiie-sdl's default window
 bool use8875 = true;
 uint8_t g_displayType = m_perfectcolor;
 uint8_t g_luminanceCutoff = 128;
-
-// Serialize() uses this, but we don't save/restore yet, so it's unused
-FileManager *g_filemanager = NULL;
 
 // These are in SDLDisplay's base class. The real ones
 // (physicaldisplay.cpp) draw the //e's UI and need its VM, and we don't
@@ -165,8 +168,9 @@ static void handleKey(const SDL_KeyboardEvent &e)
 static void usage(const char *me)
 {
   fprintf(stderr,
-          "usage: %s -r rom [-x seconds] [-o shot.png]\n"
+          "usage: %s -r rom [-d image] [-x seconds] [-o shot.png]\n"
           "  -r  the 256K ROM 3 image\n"
+          "  -d  a hard disk image, on the HD32 card in slot 7\n"
           "  -x  quit after this many emulated seconds\n"
           "  -o  save the screen to this PNG when it quits\n",
           me);
@@ -177,12 +181,14 @@ int main(int argc, char *argv[])
 {
   const char *romPath = NULL;
   const char *pngPath = NULL;
+  const char *diskPath = NULL;
   double quitAfter = 0;
   int ch;
 
-  while ((ch = getopt(argc, argv, "r:x:o:")) != -1) {
+  while ((ch = getopt(argc, argv, "r:d:x:o:")) != -1) {
     switch (ch) {
     case 'r': romPath = optarg; break;
+    case 'd': diskPath = optarg; break;
     case 'x': quitAfter = atof(optarg); break;
     case 'o': pngPath = optarg; break;
     default: usage(argv[0]);
@@ -209,6 +215,14 @@ int main(int argc, char *argv[])
   SDL_SetWindowTitle(display->getWindow(), "Aiie! IIgs");
   display->clrScr(c_black);
   SDL_StopTextInput();   // we read keys, not text
+
+  g_filemanager = new NixFileManager();
+  GSSlotBus slotBus(&mmu);
+  HD32 hd32(&slotBus);
+  hd32.setEnabled(1);
+  mmu.insertCard(7, &hd32);
+  if (diskPath)
+    hd32.insertDisk(0, diskPath);
 
   GSDisplay video(&mmu, display);
   cpu.SetBus(&mmu);

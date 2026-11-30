@@ -24,11 +24,10 @@
 #include <algorithm>
 
 #include "cpu816.h"
-#include "filemanager.h"
+#include "globals.h"
+#include "nix/nix-filemanager.h"
+#include "apple/hd32.h"
 #include "iigs/gsmmu.h"
-
-// cpu816.cpp's Serialize() needs this
-FileManager *g_filemanager = NULL;
 
 static Cpu816 cpu;
 static GSMMU mmu;
@@ -121,9 +120,10 @@ static std::vector<std::string> screen()
 static void usage(const char *me)
 {
   fprintf(stderr,
-          "usage: %s -r rom [-c millions] [-R] [-k keys] [-a millions]\n"
-          "       [-e text] [-t n] [-q]\n"
+          "usage: %s -r rom [-d image] [-c millions] [-R] [-k keys]\n"
+          "       [-a millions] [-e text] [-t n] [-q]\n"
           "  -r  the 256K ROM 3 image\n"
+          "  -d  a hard disk image, on the HD32 card in slot 7\n"
           "  -c  millions of CPU cycles to run (default 30)\n"
           "  -R  then press Control-Reset\n"
           "  -k  then type these keys (\\r is Return)\n"
@@ -138,6 +138,7 @@ static void usage(const char *me)
 int main(int argc, char *argv[])
 {
   const char *romPath = NULL;
+  const char *diskPath = NULL;
   const char *expect = NULL;
   long millions = 30;
   long after = 5;
@@ -147,9 +148,10 @@ int main(int argc, char *argv[])
   bool quiet = false;
   int ch;
 
-  while ((ch = getopt(argc, argv, "r:c:Rk:a:e:t:q")) != -1) {
+  while ((ch = getopt(argc, argv, "r:d:c:Rk:a:e:t:q")) != -1) {
     switch (ch) {
     case 'r': romPath = optarg; break;
+    case 'd': diskPath = optarg; break;
     case 'c': millions = atol(optarg); break;
     case 'R': pressReset = true; break;
     case 'k': keys = optarg; break;
@@ -177,6 +179,14 @@ int main(int argc, char *argv[])
             "are its 64K halves swapped?\n", romPath);
     return 2;
   }
+
+  g_filemanager = new NixFileManager();
+  GSSlotBus slotBus(&mmu);
+  HD32 hd32(&slotBus);
+  hd32.setEnabled(1);
+  mmu.insertCard(7, &hd32);
+  if (diskPath)
+    hd32.insertDisk(0, diskPath);
 
   mmu.unhandledIO = logIO;
   mmu.adb.unhandledCommand = logADB;
@@ -278,10 +288,10 @@ int main(int argc, char *argv[])
       printf(" %02X/%04X", pc >> 16, pc & 0xFFFF);
       if ((i - (steps - n)) % 8 == 7) printf("\n ");
     }
-    printf("\n\nvideo: %s%s%s%s, NEWVIDEO $%02X, SHADOW $%02X, CYAREG $%02X\n",
+    printf("\n\nvideo: %s%s%s%s, NEWVIDEO $%02X, SHADOW $%02X, CYAREG $%02X, SLOT $%02X\n",
            mmu.text ? "TEXT" : "GRAPHICS", mmu.col80 ? " 80COL" : "",
            mmu.mixed ? " MIXED" : "", mmu.hires ? " HIRES" : "",
-           mmu.newvideo, mmu.shadow, mmu.cyareg);
+           mmu.newvideo, mmu.shadow, mmu.cyareg, mmu.slotromsel);
   }
 
   std::vector<std::string> rows = screen();

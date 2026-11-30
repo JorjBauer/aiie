@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "gsmmu.h"
+#include "apple/slot.h"
 
 // bank selector offsets
 #define ROM_BANK_FF 0x30000   // bank $FF's offset in rom[]
@@ -14,6 +15,8 @@ GSMMU::GSMMU()
   rom = (uint8_t *)calloc(4, 0x10000);
   docRam = (uint8_t *)calloc(1, 0x10000);
   unhandledIO = NULL;
+  memset(cards, 0, sizeof(cards));
+  memset(cardRom, 0xFF, sizeof(cardRom));
   ticks = 0;
   lastOpcode = 0;
   Reset();
@@ -68,6 +71,41 @@ void GSMMU::Reset()
 
   adb.Reset();
   iwm.Reset();
+  for (uint8_t n = 1; n < 8; n++)
+    if (cards[n]) cards[n]->busReset();
+}
+
+void GSMMU::insertCard(uint8_t n, Slot *card)
+{
+  if (n < 1 || n > 7)
+    return;
+  cards[n] = card;
+  memset(cardRom[n], 0xFF, 256);
+  if (card && card->hasRom())
+    card->loadROM(cardRom[n]);
+}
+
+// The card's I/O follows its ROM in slots 1, 2, 5, 6, and 7, and is
+// always the card's in slots 3 and 4 (p. 183)
+bool GSMMU::cardHasIO(uint8_t n)
+{
+  if (n == 3 || n == 4) return true;
+  return slotromsel & (1 << n);
+}
+
+uint8_t GSMMU::dmaRead(uint16_t a)
+{
+  int64_t t = ticks;
+  uint8_t v = read(a, B816_DATA);
+  ticks = t;
+  return v;
+}
+
+void GSMMU::dmaWrite(uint16_t a, uint8_t v)
+{
+  int64_t t = ticks;
+  write(a, v, B816_DATA);
+  ticks = t;
 }
 
 uint8_t GSMMU::peek(uint32_t addr)
@@ -200,13 +238,13 @@ uint8_t GSMMU::read(uint32_t addr, uint8_t kind)
       if (a < 0xC100)
         return ioRead(a & 0xFF);
       if (a < 0xD000) {
-        // The slot ROMs. There are no cards yet, so a slot set to its
-        // card reads as $FF.
-        // FIXME: should be the floating bus
+        // Slot ROMs. Reads 0xFF for no card.
+        // FIXME: that should be the floating bus, and there's no $C800
+        // space for the cards yet
         if (!intcxrom && a < 0xC800) {
           uint8_t slot = (a >> 8) & 7;
           bool card = (slot == 3) ? slotc3rom : (slotromsel & (1 << slot));
-          if (card) return 0xFF;
+          if (card) return cardRom[slot][a & 0xFF];
         }
         return rom[ROM_BANK_FF + a];
       }
@@ -265,6 +303,11 @@ uint8_t GSMMU::ioRead(uint8_t reg)
 {
   // The //e's status reads put the keyboard latch in the low 7 bits
   uint8_t key = adb.keyCode();
+
+  if (reg >= 0x90 && cardHasIO((reg >> 4) - 8)) {
+    Slot *c = cards[(reg >> 4) - 8];
+    return c ? c->readSwitches(reg & 0x0F) : 0xFF;   // FIXME: floating bus
+  }
 
   if (reg < 0x10)
     return adb.readKeyData();
@@ -346,6 +389,11 @@ uint8_t GSMMU::ioRead(uint8_t reg)
 
 void GSMMU::ioWrite(uint8_t reg, uint8_t v)
 {
+  if (reg >= 0x90 && cardHasIO((reg >> 4) - 8)) {
+    Slot *c = cards[(reg >> 4) - 8];
+    if (c) c->writeSwitches(reg & 0x0F, v);
+    return;
+  }
   if (reg >= 0x10 && reg < 0x20) {
     adb.clearStrobe();
     return;

@@ -59,7 +59,7 @@ TEENSY_SDIMAGE ?= AIIE.HEX
 # board in bootloader mode (you may need to press the button on the Teensy).
 PORT          ?=
 
-.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gstext test-gskbd
+.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gstext test-gskbd
 .PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage
 
 all:
@@ -285,14 +285,23 @@ test-cpu816-selfcheck: tests/test-cpu816
 # The IIgs ROM 3, headless: see tests/test-gsrom.cpp.
 #    make test-gsrom ROM=/path/to/rom3.bin
 # With EXPECT="text" it's a test, passing only if that's on the screen.
-GSROMTEST_SRCS = tests/test-gsrom.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp cpu816.cpp
+GSROMTEST_SRCS = tests/test-gsrom.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp \
+                 iigs/gsglobals.cpp cpu816.cpp apple/hd32.cpp nix/nix-filemanager.cpp
 
-tests/test-gsrom: $(GSROMTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h
-	g++ -Wall -g -O2 -I . $(GSROMTEST_SRCS) -o tests/test-gsrom
+tests/test-gsrom: $(GSROMTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h apple/hd32.h apple/hd32-rom.h
+	g++ -Wall -g -O2 -I . -I apple $(AIIE_CFLAGS) $(GSROMTEST_SRCS) -o tests/test-gsrom
 
 test-gsrom: tests/test-gsrom
 	@if [ -z "$(ROM)" ]; then echo "usage: make test-gsrom ROM=/path/to/rom3.bin [EXPECT=text]"; exit 2; fi
 	./tests/test-gsrom -r "$(ROM)" $(if $(EXPECT),-e "$(EXPECT)") $(ARGS)
+
+# Test booting a hard drive image from the HD32 card in slot 7.
+#    make test-gshd ROM=/path/to/rom3.bin DISK=disks/A2DeskTop-1.6-alpha3-en_800k.po \
+#         EXPECT="Starting Apple II DeskTop"
+test-gshd: tests/test-gsrom
+	@if [ -z "$(ROM)" ] || [ -z "$(DISK)" ]; then echo "usage: make test-gshd ROM=/path/to/rom3.bin DISK=image [EXPECT=text] [CYCLES=millions]"; exit 2; fi
+	cp "$(DISK)" tests/gshd-disk.img
+	./tests/test-gsrom -q -r "$(ROM)" -d tests/gshd-disk.img -c $(if $(CYCLES),$(CYCLES),8) $(if $(EXPECT),-e "$(EXPECT)") $(ARGS)
 
 GSTEXTTEST_SRCS = tests/test-gstext.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp
 
@@ -313,9 +322,10 @@ test-gskbd: tests/test-gskbd
 # Haven't settled the rom handling yet, invoke like this - 
 #    ./aiie-gs-sdl -r /path/to/rom3.bin
 GSSDL_SRCS = sdl/aiie-gs.cpp sdl/sdl-display.cpp images.cpp cpu816.cpp \
-             iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsdisplay.cpp
+             iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsdisplay.cpp \
+             iigs/gsglobals.cpp apple/hd32.cpp nix/nix-filemanager.cpp
 
-aiie-gs-sdl: $(GSSDL_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsdisplay.h apple/textglyph.h
+aiie-gs-sdl: $(GSSDL_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsdisplay.h apple/textglyph.h apple/hd32.h apple/hd32-rom.h
 	g++ $(CXXFLAGS) -I apple -I sdl $(GSSDL_SRCS) $(LDFLAGS) $(SDLLIBS) -o aiie-gs-sdl
 
 # hd32.rom, mouse.rom and parallel.rom are the card ROMs assembled from

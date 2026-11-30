@@ -68,7 +68,7 @@
 #define CMD_WRITE 0x2
 #define CMD_FORMAT 0x3
 
-HD32::HD32(AppleMMU *mmu)
+HD32::HD32(MMU *mmu)
 {
   this->mmu = mmu;
   fd[0] = fd[1] = -1;   // so the Reset() below ejects against "no image", not garbage
@@ -168,6 +168,9 @@ void HD32::Reset()
 
 void HD32::noteActivity(uint8_t drive)
 {
+  // No UI (the IIgs front end), so no light
+  if (!g_ui)
+    return;
   if (!activityUntil[drive])
     g_ui->drawOnOffUIElement(drive ? UIeHD2_activity : UIeHD_activity, true);
   activityUntil[drive] = g_cpu->cycles + HD_ACTIVITY_CYCLES;

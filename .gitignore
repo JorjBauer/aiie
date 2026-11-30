@@ -26,4 +26,5 @@ tests/ss816/
 tests/test-gsrom
 tests/test-gstext
 tests/test-gskbd
+tests/gshd-disk.img
 aiie-gs-sdl

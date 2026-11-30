@@ -9,14 +9,16 @@
 #endif
 
 #include "filemanager.h"
-#include "applemmu.h"
+#include "mmu.h"
 #include "slot.h"
 
 #include "LRingBuffer.h"
 
 class HD32 : public Slot {
  public:
-  HD32(AppleMMU *mmu);
+  // The card copies blocks to and from memory through mmu, as the CPU
+  // sees it (the //e's AppleMMU, or the IIgs's bank $00)
+  HD32(MMU *mmu);
   virtual ~HD32();
 
   virtual bool Serialize(int8_t fd);
@@ -49,7 +51,7 @@ class HD32 : public Slot {
   bool pastEnd();
 
  private:
-  AppleMMU *mmu;
+  MMU *mmu;
 
   uint8_t driveSelected; // 0 or 1
   uint8_t unitSelected; // b7 = drive#; b6..4 = slot#; b3..0 = ?

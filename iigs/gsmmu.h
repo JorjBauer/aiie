@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "cpu816.h"
+#include "mmu.h"
 #include "adb.h"
 #include "iwm.h"
 
@@ -17,7 +18,8 @@
 // what hardware needs to be written next. Anything at $C0xx we don't
 // handle yet goes to unhandledIO, so the harness can report it.
 //
-// FIXME: minimal implementation; no slot cards, no interrupts, no
+// FIXME: minimal implementation; slot cards get just their I/O and
+// $Cn00 ROM page (no $C800 space), no interrupts, no
 // disk drives on the IWM, and no SCC. The ADB microcontroller answers
 // only what the ROM requires, plus the keyboard. The clock chip just
 // returns 0.
@@ -33,6 +35,8 @@
 
 // CYAREG ($C036)
 #define CYA_FAST      0x80   // 2.8MHz when set, 1MHz when clear
+
+class Slot;
 
 class GSMMU : public Bus816 {
  public:
@@ -53,6 +57,16 @@ class GSMMU : public Bus816 {
   // Reads RAM or ROM by bank with no side effects, for the harness and
   // (later) the debugger. The I/O page reads as 0.
   uint8_t peek(uint32_t addr);
+
+  // Plugs a card into slot n (1-7), copying its ROM in, or takes the
+  // card out with NULL. The card is used when $C02D selects it (Hardware
+  // Reference p. 183, Table 8-2); ROM 3 selects slot 7's by default.
+  void insertCard(uint8_t n, Slot *card);
+
+  // Memory as the CPU sees bank $00, for a card that copies blocks
+  // itself. Neither one takes any time on the clock.
+  uint8_t dmaRead(uint16_t a);
+  void dmaWrite(uint16_t a, uint8_t v);
 
   // All unhandled $C0xx access: the register, whether it's a write,
   // and the value written.
@@ -109,6 +123,10 @@ class GSMMU : public Bus816 {
   uint8_t docRegs[256];
   uint8_t *docRam;
 
+  // The cards in slots 1-7 (cards[0] is unused), and their ROM pages
+  Slot *cards[8];
+  uint8_t cardRom[8][256];
+
  protected:
   bool slowAccess(uint8_t bank, uint16_t a);
   void tick(bool slow);
@@ -116,6 +134,8 @@ class GSMMU : public Bus816 {
   uint8_t *ramFor(uint8_t bank, uint16_t a, bool isWrite);
   uint8_t *lcRamFor(uint8_t bank, uint16_t a);
   void shadowWrite(uint8_t physBank, uint16_t a, uint8_t v);
+
+  bool cardHasIO(uint8_t n);
 
   uint8_t ioRead(uint8_t reg);
   void ioWrite(uint8_t reg, uint8_t v);
@@ -127,6 +147,24 @@ class GSMMU : public Bus816 {
   int64_t megaCycles() { return ticks / 14; }
   uint16_t vertCount();
   bool inVBL();
+};
+
+// HD32 moves blocks through an MMU (the //e's interface). This gives it
+// the IIgs's bank $00.
+class GSSlotBus : public MMU {
+ public:
+  GSSlotBus(GSMMU *m) { gs = m; }
+  virtual void Reset() {}
+  virtual uint8_t read(uint16_t mem) { return gs->dmaRead(mem); }
+  virtual void write(uint16_t mem, uint8_t val) { gs->dmaWrite(mem, val); }
+  virtual uint8_t readDirect(uint16_t address, uint8_t fromPage) {
+    return gs->dmaRead(address);
+  }
+  virtual bool Serialize(int8_t fd) { return true; }
+  virtual bool Deserialize(int8_t fd) { return true; }
+
+ protected:
+  GSMMU *gs;
 };
 
 #endif
