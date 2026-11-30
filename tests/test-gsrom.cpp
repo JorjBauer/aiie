@@ -55,6 +55,29 @@ static void logIO(uint8_t reg, bool isWrite, uint8_t val)
   }
 }
 
+// The ADB commands nobody answered: the command byte, its length, the
+// PC that sent it, and how many times
+struct ADBUse {
+  long count;
+  uint8_t len;
+  uint32_t firstPC;
+};
+static std::map<uint8_t, ADBUse> adbUses;
+
+static void logADB(uint8_t cmd, uint8_t len)
+{
+  std::map<uint8_t, ADBUse>::iterator it = adbUses.find(cmd);
+  if (it != adbUses.end()) {
+    it->second.count++;
+    return;
+  }
+  ADBUse u;
+  u.count = 1;
+  u.len = len;
+  u.firstPC = mmu.lastOpcode;
+  adbUses[cmd] = u;
+}
+
 // The //e text screen's row addresses
 static uint16_t rowBase(int row)
 {
@@ -144,6 +167,7 @@ int main(int argc, char *argv[])
   }
 
   mmu.unhandledIO = logIO;
+  mmu.adb.unhandledCommand = logADB;
   cpu.SetBus(&mmu);
   cpu.Reset();
 
@@ -181,6 +205,14 @@ int main(int argc, char *argv[])
       if (w) printf("  ($%02X)", it->second.lastVal);
       printf("\n");
     }
+
+    printf("\nunanswered ADB commands (command, bytes, first PC, count):\n");
+    for (std::map<uint8_t, ADBUse>::iterator it = adbUses.begin();
+         it != adbUses.end(); ++it)
+      printf("  $%02X  %d byte%s  first at %02X/%04X  x%ld\n", it->first,
+             it->second.len, it->second.len == 1 ? "" : "s",
+             it->second.firstPC >> 16, it->second.firstPC & 0xFFFF,
+             it->second.count);
 
     std::vector<std::pair<long, uint32_t> > hot;
     for (std::map<uint32_t, long>::iterator it = pages.begin(); it != pages.end(); ++it)

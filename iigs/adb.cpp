@@ -1,0 +1,191 @@
+#include <string.h>
+
+#include "adb.h"
+
+ADB::ADB()
+{
+  unhandledCommand = 0;
+  // Experimentally found: neither the Firmware Reference nor the
+  // Toolbox Reference (pp. 3-17, ReadKeyMicroData) gives the version,
+  // but ROM 3 stops with fatal error $0911 for anything below 6 and
+  // boots with 6 or more.
+  version = 0x06;
+  Reset();
+}
+
+// Sync, $07: "the microcontroller resets itself to its internal
+// power-up state and then resets all ADB devices" (Firmware Reference
+// p. 191)
+void ADB::Reset()
+{
+  modes = 0;
+  memset(config, 0, sizeof(config));
+  memset(syncExtra, 0, sizeof(syncExtra));
+  status = 0;
+  cmdLen = cmdNeed = 0;
+  replyHead = replyCount = 0;
+}
+
+// How many bytes each command is, the command byte included, from the
+// Firmware Reference pp. 188-195.
+uint8_t ADB::commandLength(uint8_t c)
+{
+  if (c >= 0xC0) return 1;   // Poll Device (Talk)
+  // Transmit Two Bytes: p. 195 calls it "a 1-byte command", but the ADB
+  // Listen it sends carries two bytes, and ROM 3 writes them right after
+  // it ($B3 $03 $01 at power-up, then Clear Modes)
+  if (c >= 0x80) return 3;
+  if (c >= 0x50) return 1;   // Enable SRQ, Flush Device, Disable SRQ
+  // Transmit num Bytes, $49-$4F: the command, an ADB command, and num+1
+  // data bytes (p. 194, which calls this "a 3- to 9-byte command", though
+  // num+1 is 2 to 8)
+  if (c >= 0x49 && c <= 0x4F) return 2 + ((c & 7) + 1);
+  switch (c) {
+  case 0x01: return 1;   // Abort
+  case 0x02: return 1;   // Reset Keyboard Microcontroller
+  case 0x03: return 1;   // Flush Keyboard Buffer
+  case 0x04: return 2;   // Set Modes
+  case 0x05: return 2;   // Clear Modes
+  case 0x06: return 4;   // Set Configuration Bytes
+  // Sync is the modes byte and the three configuration bytes on p. 191.
+  // ROM 3 sends four more: right after Sync it sends $12 $20 $26 and $13
+  // $2D $2D, and those are the same four bytes. So on ROM 3, Sync also
+  // carries the data for $12 and $13.
+  case 0x07: return 9;
+  case 0x08: return 3;   // Write Microcontroller Memory
+  case 0x09: return 3;   // Read Microcontroller Memory
+  case 0x0A: return 1;   // Read Modes Byte
+  case 0x0B: return 1;   // Read Configuration Bytes
+  case 0x0C: return 1;   // Read and Clear Error Byte
+  case 0x0D: return 1;   // Get Version Number
+  case 0x0E: return 1;   // Read Available Character Sets
+  case 0x0F: return 1;   // Read Available Keyboard Layouts
+  case 0x10: return 1;   // Reset the System
+  case 0x11: return 2;   // Send ADB Keycode
+  // Not in the book: ROM 3 sends each with two data bytes; we don't know
+  // what they set. The 1MB IIgs's microcontroller has settings the first
+  // one doesn't, e.g. the finer mouse tracking and the keyboard mouse in
+  // the ROM 3 Control Panel (Tech Note #26, ROM Revision Summary), so
+  // they're probably those.
+  case 0x12: return 3;
+  case 0x13: return 3;
+  case 0x40: return 1;   // Reset ADB
+  case 0x48: return 2;   // Receive Bytes
+  }
+  return 0;
+}
+
+// The Command/Data register: "To send a command to a device on the bus,
+// write the command byte to this register" (Hardware Reference p. 128).
+void ADB::writeCommand(uint8_t v)
+{
+  if (cmdLen == 0) {
+    cmdNeed = commandLength(v);
+    if (cmdNeed == 0) {
+      if (unhandledCommand) unhandledCommand(v, 1);
+      return;
+    }
+  }
+  cmd[cmdLen++] = v;
+  if (cmdLen == cmdNeed) {
+    runCommand();
+    cmdLen = 0;
+  }
+}
+
+void ADB::respond(uint8_t v)
+{
+  if (replyCount == sizeof(reply)) return;
+  reply[(replyHead + replyCount) % sizeof(reply)] = v;
+  replyCount++;
+}
+
+void ADB::runCommand()
+{
+  uint8_t c = cmd[0];
+  switch (c) {
+  case 0x01:   // Abort: anything we owed the 65816 is dropped
+    replyHead = replyCount = 0;
+    return;
+  case 0x02:   // Reset Keyboard Microcontroller
+  case 0x03:   // Flush Keyboard Buffer (we have none)
+    return;
+  case 0x04:
+    modes |= cmd[1];
+    return;
+  case 0x05:
+    modes &= ~cmd[1];
+    return;
+  case 0x06:
+    memcpy(config, &cmd[1], 3);
+    return;
+  case 0x07:
+    Reset();
+    modes = cmd[1];
+    memcpy(config, &cmd[2], 3);
+    memcpy(syncExtra, &cmd[5], 4);
+    return;
+  case 0x12:
+    memcpy(&syncExtra[0], &cmd[1], 2);
+    return;
+  case 0x13:
+    memcpy(&syncExtra[2], &cmd[1], 2);
+    return;
+  case 0x0A:
+    respond(modes);
+    return;
+  case 0x0B:
+    // FIXME: p. 192 lists these as addresses, then layout, then repeat.
+    // The Toolbox Reference's ReadKeyMicroData (p. 3-17) lists them the
+    // other way round. We follow the Firmware Reference until the ROM
+    // says otherwise.
+    respond(config[0]);
+    respond(config[1]);
+    respond(config[2]);
+    return;
+  case 0x0C:   // Read and Clear Error Byte: we never have one
+    respond(0);
+    return;
+  case 0x0D:
+    respond(version);
+    return;
+  }
+  // FIXME: Disable SRQ ($70-$7F), Transmit Two Bytes ($80-$BF) and
+  // the like are for ADB devices, which we don't have, so there's
+  // nothing to do for them yet. Anything that returns bytes (Read
+  // Microcontroller Memory, the character set and layout lists, Poll
+  // Device) we don't answer at all, so the harness can show us when
+  // the ROM wants one.
+  if (c >= 0x50 && c < 0xC0)
+    return;
+  if (unhandledCommand) unhandledCommand(c, cmdLen);
+}
+
+// "All registers except the status registers have a status flag that is
+// set to 1 when the register is written to, and cleared to 0 when the
+// register is read" (Hardware Reference p. 127). Here the
+// microcontroller is what writes the Command/Data register, a byte at a
+// time from the reply queue.
+uint8_t ADB::readData()
+{
+  if (replyCount == 0)
+    return 0;   // FIXME: what does an empty register read as?
+  uint8_t v = reply[replyHead];
+  replyHead = (replyHead + 1) % sizeof(reply);
+  replyCount--;
+  return v;
+}
+
+// Hardware Reference p. 132, Table 6-7. The Command register is never
+// full, since we take each byte as it's written; the data-full bit is
+// set while there's a reply to read.
+uint8_t ADB::readStatus()
+{
+  return status | (replyCount ? ADBST_DATAFULL : 0);
+}
+
+void ADB::writeStatus(uint8_t v)
+{
+  // FIXME: the interrupt enables are kept, but nothing interrupts yet
+  status = v & ADBST_WRITABLE;
+}

@@ -67,6 +67,7 @@ void GSMMU::Reset()
   memset(docRegs, 0, sizeof(docRegs));
 
   keyLatch = 0;
+  adb.Reset();
 }
 
 uint8_t GSMMU::peek(uint32_t addr)
@@ -304,6 +305,8 @@ uint8_t GSMMU::ioRead(uint8_t reg)
   case 0x21: return monochrome;
   case 0x22: return textcol;
   case 0x23: return vgcint;
+  case 0x26: return adb.readData();
+  case 0x27: return adb.readStatus();
   case 0x29: return newvideo;
   case 0x2B: return langsel;
   case 0x2D: return slotromsel;
@@ -367,6 +370,8 @@ void GSMMU::ioWrite(uint8_t reg, uint8_t v)
   case 0x21: monochrome = v; return;
   case 0x22: textcol = v; return;
   case 0x23: vgcint = (vgcint & 0xF0) | (v & 0x0F); return;
+  case 0x26: adb.writeCommand(v); return;
+  case 0x27: adb.writeStatus(v); return;
   case 0x29: newvideo = v; return;
   case 0x2B: langsel = v; return;
   case 0x2D: slotromsel = v & 0xF6; return;

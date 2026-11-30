@@ -285,9 +285,9 @@ test-cpu816-selfcheck: tests/test-cpu816
 # The IIgs ROM 3, headless: see tests/test-gsrom.cpp.
 #    make test-gsrom ROM=/path/to/rom3.bin
 # With EXPECT="text" it's a test, passing only if that's on the screen.
-GSROMTEST_SRCS = tests/test-gsrom.cpp iigs/gsmmu.cpp cpu816.cpp
+GSROMTEST_SRCS = tests/test-gsrom.cpp iigs/gsmmu.cpp iigs/adb.cpp cpu816.cpp
 
-tests/test-gsrom: $(GSROMTEST_SRCS) cpu816.h iigs/gsmmu.h
+tests/test-gsrom: $(GSROMTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h
 	g++ -Wall -g -O2 -I . $(GSROMTEST_SRCS) -o tests/test-gsrom
 
 test-gsrom: tests/test-gsrom
