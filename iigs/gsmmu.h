@@ -5,6 +5,7 @@
 
 #include "cpu816.h"
 #include "adb.h"
+#include "iwm.h"
 
 // The IIgs memory map: fast RAM in banks $00 to $0F (ROM 3 has 1MB on
 // the board), the Mega II's slow RAM in $E0 and $E1, and the ROM in
@@ -16,8 +17,10 @@
 // what hardware needs to be written next. Anything at $C0xx we don't
 // handle yet goes to unhandledIO, so the harness can report it.
 //
-// FIXME: no slot cards, no interrupts, no IWM, and no SCC. The ADB
-// microcontroller answers only what the ROM needs to sync with it. The clock chip finishes every transfer at once and returns 0.
+// FIXME: minimal implementation; no slot cards, no interrupts, no
+// disk drives on the IWM, and no SCC. The ADB microcontroller answers
+// only what the ROM requires, plus the keyboard. The clock chip just
+// returns 0.
 
 // SHADOW ($C035): a set bit turns that shadowing off
 #define SHAD_TXTPG1   0x01   // text page 1, banks $00 and $01
@@ -65,9 +68,8 @@ class GSMMU : public Bus816 {
   // The address of the last opcode fetch, i.e. the instruction running
   uint32_t lastOpcode;
 
-  uint8_t keyLatch;   // bit 7 is the strobe
-
-  ADB adb;            // $C026 and $C027
+  ADB adb;            // the keyboard, and $C026 and $C027
+  IWM iwm;            // $C0E0-$C0EF
 
  public:
   // Memory

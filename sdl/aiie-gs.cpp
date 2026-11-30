@@ -1,0 +1,256 @@
+// aiie-gs-sdl: the IIgs in an SDL window!
+//
+// Until I unify it all, the IIgs needs a new front-end. Since I don't
+// understand how I'd unify it (architecturally) I'm starting with
+// this independent binary.
+//
+// The pattern is aiie-sdl's; this bundles a 65816, GSMMU, and
+// GSDisplay drawn through SDLDisplay. That means it's also missing
+// the debugger, BIOS, debug socket, prefs, and so on. I also haven't
+// figured out what to do about the rom yet so give it a path to a ROM 3
+// image (see tests/test-gsrom.cpp where I built it from two chip dumps).
+//
+//   ./aiie-gs-sdl -r rom3.bin
+//
+// The keyboard emulates a US ADB keyboard: Command is the Mac's
+// Command key, Option is Option, and F12 is Reset (with Control, as
+// on the IIgs).
+//
+// FIXME: no mouse, no sound, and no disks yet.
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <set>
+#include <vector>
+
+#include <SDL.h>
+
+#include "cpu816.h"
+#include "filemanager.h"
+#include "physicaldisplay.h"
+#include "sdl-display.h"
+#include "appledisplay.h"   // c_black and the display types
+#include "iigs/gsmmu.h"
+#include "iigs/gsdisplay.h"
+
+// What SDLDisplay reads from aiie-sdl's globals. RA8875 (800x480) is
+// aiie-sdl's default window
+bool use8875 = true;
+uint8_t g_displayType = m_perfectcolor;
+uint8_t g_luminanceCutoff = 128;
+
+// Serialize() uses this, but we don't save/restore yet, so it's unused
+FileManager *g_filemanager = NULL;
+
+// These are in SDLDisplay's base class. The real ones
+// (physicaldisplay.cpp) draw the //e's UI and need its VM, and we don't
+// use that at all.
+void PhysicalDisplay::redraw() {}
+void PhysicalDisplay::drawCharacter(uint8_t, uint16_t, uint16_t, char) {}
+void PhysicalDisplay::drawString(uint8_t, uint16_t, uint16_t, const char *) {}
+
+// One video frame: 262 lines of 65 Mega II cycles, 14 master clocks each
+#define TICKS_PER_FRAME (262 * 65 * 14)
+#define MASTER_HZ 14318180.0
+
+static GSMMU mmu;
+static Cpu816 cpu;
+
+// Shifted digits and punctuation on a US keyboard
+static uint8_t shifted(uint8_t c)
+{
+  static const char from[] = "1234567890-=[]\\;',./`";
+  static const char to[]   = "!@#$%^&*()_+{}|:\"<>?~";
+  for (int i = 0; from[i]; i++)
+    if (from[i] == c) return to[i];
+  return c;
+}
+
+// The ASCII a key generates, as the ADB microcontroller would
+// translate it, or -1 for a key that generates nothing. The codes for
+// Delete and the arrows are from the Hardware Reference, Appendix D
+// (pp. 263-266).
+static int asciiFor(SDL_Keycode k, uint16_t mod, bool *keypad)
+{
+  *keypad = false;
+  int c = -1;
+  switch (k) {
+  case SDLK_RETURN: c = 0x0D; break;
+  case SDLK_TAB: c = 0x09; break;
+  case SDLK_ESCAPE: c = 0x1B; break;
+  case SDLK_BACKSPACE:          // the Mac's "delete"
+  case SDLK_DELETE: c = 0x7F; break;
+  case SDLK_LEFT: c = 0x08; break;
+  case SDLK_RIGHT: c = 0x15; break;
+  case SDLK_UP: c = 0x0B; break;
+  case SDLK_DOWN: c = 0x0A; break;
+  // FIXME: the keypad's Clear key
+  case SDLK_KP_ENTER: c = 0x0D; *keypad = true; break;
+  case SDLK_KP_PERIOD: c = '.'; *keypad = true; break;
+  case SDLK_KP_PLUS: c = '+'; *keypad = true; break;
+  case SDLK_KP_MINUS: c = '-'; *keypad = true; break;
+  case SDLK_KP_MULTIPLY: c = '*'; *keypad = true; break;
+  case SDLK_KP_DIVIDE: c = '/'; *keypad = true; break;
+  case SDLK_KP_EQUALS: c = '='; *keypad = true; break;
+  default:
+    if (k >= SDLK_KP_1 && k <= SDLK_KP_9) {
+      c = '1' + (k - SDLK_KP_1);
+      *keypad = true;
+    } else if (k == SDLK_KP_0) {
+      c = '0';
+      *keypad = true;
+    } else if (k >= 'a' && k <= 'z') {
+      c = k;
+      if (mod & (KMOD_SHIFT | KMOD_CAPS)) c -= 0x20;
+    } else if (k >= ' ' && k < 0x7F) {
+      c = k;
+      if (mod & KMOD_SHIFT) c = shifted(c);
+    }
+    // Control-@ through Control-_ (Table D-6, p. 263)
+    if (c >= 0x40 && (mod & KMOD_CTRL))
+      c &= 0x1F;
+  }
+  return c;
+}
+
+static uint8_t modifiersFor(uint16_t mod)
+{
+  uint8_t m = 0;
+  if (mod & KMOD_SHIFT) m |= ADBMOD_SHIFT;
+  if (mod & KMOD_CTRL) m |= ADBMOD_CONTROL;
+  if (mod & KMOD_CAPS) m |= ADBMOD_CAPSLOCK;
+  if (mod & KMOD_ALT) m |= ADBMOD_OPTION;
+  if (mod & KMOD_GUI) m |= ADBMOD_COMMAND;
+  return m;
+}
+
+// The keys we've sent that are still down, so the any-key-down flag
+// stays on until the last of them is released
+static std::set<SDL_Keycode> held;
+
+static void handleKey(const SDL_KeyboardEvent &e)
+{
+  uint16_t mod = SDL_GetModState();
+  mmu.adb.setModifiers(modifiersFor(mod));
+
+  // Control-Reset: the microcontroller pulls the RESET line (Firmware
+  // Reference p. 175, Table 8-1). The ROM looks at the Command key to
+  // choose boot mode (p. 112).
+  if (e.keysym.sym == SDLK_F12) {
+    if (e.type == SDL_KEYDOWN && !e.repeat && (mod & KMOD_CTRL)) {
+      mmu.Reset();
+      cpu.Reset();
+    }
+    return;
+  }
+
+  bool keypad;
+  int c = asciiFor(e.keysym.sym, mod, &keypad);
+  if (c < 0)
+    return;
+  if (e.type == SDL_KEYDOWN) {
+    // FIXME: a repeat is SDL's (the host's) delay and rate, not the
+    // ones the microcontroller's configuration bytes should set
+    held.insert(e.keysym.sym);
+    mmu.adb.keyDown(c, keypad);
+  } else {
+    held.erase(e.keysym.sym);
+    if (held.empty())
+      mmu.adb.keyUp();
+  }
+}
+
+static void usage(const char *me)
+{
+  fprintf(stderr,
+          "usage: %s -r rom [-x seconds] [-o shot.png]\n"
+          "  -r  the 256K ROM 3 image\n"
+          "  -x  quit after this many emulated seconds\n"
+          "  -o  save the screen to this PNG when it quits\n",
+          me);
+  exit(2);
+}
+
+int main(int argc, char *argv[])
+{
+  const char *romPath = NULL;
+  const char *pngPath = NULL;
+  double quitAfter = 0;
+  int ch;
+
+  while ((ch = getopt(argc, argv, "r:x:o:")) != -1) {
+    switch (ch) {
+    case 'r': romPath = optarg; break;
+    case 'x': quitAfter = atof(optarg); break;
+    case 'o': pngPath = optarg; break;
+    default: usage(argv[0]);
+    }
+  }
+  if (!romPath) usage(argv[0]);
+
+  FILE *f = fopen(romPath, "rb");
+  if (!f) { perror(romPath); return 2; }
+  std::vector<uint8_t> img(0x40001);
+  size_t len = fread(&img[0], 1, img.size(), f);
+  fclose(f);
+  if (!mmu.loadROM(&img[0], len)) {
+    fprintf(stderr, "%s: %lu bytes; a ROM 3 image is 262144\n", romPath,
+            (unsigned long)len);
+    return 2;
+  }
+
+  if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+    fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+    return 1;
+  }
+  SDLDisplay *display = new SDLDisplay();
+  SDL_SetWindowTitle(display->getWindow(), "Aiie! IIgs");
+  display->clrScr(c_black);
+  SDL_StopTextInput();   // we read keys, not text
+
+  GSDisplay video(&mmu, display);
+  cpu.SetBus(&mmu);
+  cpu.Reset();
+
+  bool running = true;
+  Uint64 start = SDL_GetPerformanceCounter();
+  double perfHz = (double)SDL_GetPerformanceFrequency();
+  int64_t frames = 0;
+
+  while (running) {
+    int64_t target = mmu.ticks + TICKS_PER_FRAME;
+    while (mmu.ticks < target && !cpu.stopped)
+      cpu.step();
+    if (cpu.stopped)
+      mmu.ticks = target;   // after STP the video still runs
+
+    video.draw();
+    display->blit();
+    frames++;
+
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+      if (e.type == SDL_QUIT)
+        running = false;
+      else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP)
+        handleKey(e.key);
+    }
+
+    if (quitAfter > 0 && mmu.ticks / MASTER_HZ >= quitAfter)
+      running = false;
+
+    // Hold to real time: frame n is due at n frame lengths after we began
+    double due = frames * (TICKS_PER_FRAME / MASTER_HZ);
+    double now = (SDL_GetPerformanceCounter() - start) / perfHz;
+    if (due > now)
+      SDL_Delay((Uint32)((due - now) * 1000));
+  }
+
+  if (pngPath && !display->savePng(pngPath, true))
+    fprintf(stderr, "%s: couldn't save the screen\n", pngPath);
+
+  delete display;   // and SDL_Quit
+  return 0;
+}

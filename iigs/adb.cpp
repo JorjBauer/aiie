@@ -10,6 +10,9 @@ ADB::ADB()
   // but ROM 3 stops with fatal error $0911 for anything below 6 and
   // boots with 6 or more.
   version = 0x06;
+  keyData = 0;
+  keyFull = false;
+  modifiers = 0;
   Reset();
 }
 
@@ -178,14 +181,68 @@ uint8_t ADB::readData()
 
 // Hardware Reference p. 132, Table 6-7. The Command register is never
 // full, since we take each byte as it's written; the data-full bit is
-// set while there's a reply to read.
+// set while there's a reply to read. Reading the status also clears the
+// keyboard-full bit (p. 133).
 uint8_t ADB::readStatus()
 {
-  return status | (replyCount ? ADBST_DATAFULL : 0);
+  uint8_t v = status | (replyCount ? ADBST_DATAFULL : 0) |
+    (keyFull ? ADBST_KEYFULL : 0);
+  keyFull = false;
+  return v;
 }
 
 void ADB::writeStatus(uint8_t v)
 {
   // FIXME: the interrupt enables are kept, but nothing interrupts yet
   status = v & ADBST_WRITABLE;
+}
+
+// "The low-order seven bits of the byte at the keyboard data location
+// contain the character code; the high-order bit of this byte is the
+// strobe bit" (Hardware Reference p. 125). Reading it clears the
+// keyboard-full status bit (p. 133), not the strobe.
+uint8_t ADB::readKeyData()
+{
+  keyFull = false;
+  return keyData;
+}
+
+// "It remains high until you reset it by reading or writing at
+// location $C010. This location is a combination flag and soft
+// switch; the flag tells whether any key is down" (Hardware Reference
+// p. 126). Table 6-4 (p. 129) says reading or writing anything from
+// $C010 to $C01F will clear it. The GSMMU follows p. 126 and the //e
+// instead: a read clears it only at $C010, and a write clears it
+// anywhere in $C010-$C01F.
+uint8_t ADB::clearStrobe()
+{
+  keyData &= 0x7F;
+  return ((modifiers & ADBMOD_KEYDOWN) ? 0x80 : 0) | keyData;
+}
+
+void ADB::keyDown(uint8_t ascii, bool keypad)
+{
+  keyData = 0x80 | (ascii & 0x7F);
+  keyFull = true;
+  modifiers |= ADBMOD_KEYDOWN;
+  if (keypad)
+    modifiers |= ADBMOD_KEYPAD;
+  else
+    modifiers &= ~ADBMOD_KEYPAD;
+  modifiers &= ~ADBMOD_UPDATED;
+}
+
+// The any-key-down flag doesn't count the modifier keys (p. 126), so
+// the front end calls this only for the keys that emit a character
+void ADB::keyUp()
+{
+  modifiers &= ~ADBMOD_KEYDOWN;
+}
+
+// FIXME: when a modifier changes with no other key down, the
+// microcontroller sets ADBMOD_UPDATED (p. 130) and, with the keyboard
+// interrupt enabled, interrupts. This does neither yet.
+void ADB::setModifiers(uint8_t m)
+{
+  modifiers = (modifiers & ~ADBMOD_KEYS) | (m & ADBMOD_KEYS);
 }

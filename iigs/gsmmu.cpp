@@ -66,8 +66,8 @@ void GSMMU::Reset()
   sounddata = 0;
   memset(docRegs, 0, sizeof(docRegs));
 
-  keyLatch = 0;
   adb.Reset();
+  iwm.Reset();
 }
 
 uint8_t GSMMU::peek(uint32_t addr)
@@ -264,14 +264,16 @@ void GSMMU::write(uint32_t addr, uint8_t val, uint8_t kind)
 uint8_t GSMMU::ioRead(uint8_t reg)
 {
   // The //e's status reads put the keyboard latch in the low 7 bits
-  uint8_t key = keyLatch & 0x7F;
+  uint8_t key = adb.keyCode();
 
   if (reg < 0x10)
-    return keyLatch;
+    return adb.readKeyData();
   if (reg >= 0x80 && reg < 0x90) {
     lcSwitch(reg, false);
     return 0;
   }
+  if (reg >= 0xE0 && reg < 0xF0)
+    return iwm.access(reg, false, 0);
   if (reg >= 0x50 && reg < 0x60) {
     ioWrite(reg, 0);   // the video switches answer reads *and* writes
     return 0;
@@ -282,9 +284,7 @@ uint8_t GSMMU::ioRead(uint8_t reg)
     return rom[ROM_BANK_FF + 0xC000 + reg];
 
   switch (reg) {
-  case 0x10:
-    keyLatch &= 0x7F;
-    return key;
+  case 0x10: return adb.clearStrobe();
   case 0x11: return BIT7(lcBank2) | key;
   case 0x12: return BIT7(lcRam) | key;
   case 0x13: return BIT7(ramrd) | key;
@@ -305,6 +305,7 @@ uint8_t GSMMU::ioRead(uint8_t reg)
   case 0x21: return monochrome;
   case 0x22: return textcol;
   case 0x23: return vgcint;
+  case 0x25: return adb.readModifiers();
   case 0x26: return adb.readData();
   case 0x27: return adb.readStatus();
   case 0x29: return newvideo;
@@ -327,7 +328,12 @@ uint8_t GSMMU::ioRead(uint8_t reg)
   case 0x3F: return soundaddr >> 8;
   case 0x41: return inten;
   case 0x46: return 0;   // INTFLAG: no interrupts yet
-  case 0x60: case 0x61: case 0x62: case 0x63:   // buttons, none down
+  // The Command and Option keys are the //e's Open Apple and Closed
+  // Apple keys (Hardware Reference glossary, pp. 283 and 291), which
+  // also present as buttons 0 and 1
+  case 0x61: return BIT7(adb.readModifiers() & ADBMOD_COMMAND);
+  case 0x62: return BIT7(adb.readModifiers() & ADBMOD_OPTION);
+  case 0x60: case 0x63:                         // buttons, none down
   case 0x64: case 0x65: case 0x66: case 0x67:   // paddles, timed out
   case 0x70:
     return 0;
@@ -341,11 +347,15 @@ uint8_t GSMMU::ioRead(uint8_t reg)
 void GSMMU::ioWrite(uint8_t reg, uint8_t v)
 {
   if (reg >= 0x10 && reg < 0x20) {
-    keyLatch &= 0x7F;
+    adb.clearStrobe();
     return;
   }
   if (reg >= 0x80 && reg < 0x90) {
     lcSwitch(reg, true);
+    return;
+  }
+  if (reg >= 0xE0 && reg < 0xF0) {
+    iwm.access(reg, true, v);
     return;
   }
 

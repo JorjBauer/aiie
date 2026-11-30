@@ -1,16 +1,17 @@
 // test-gsrom: runs a IIgs ROM 3 image headless and reports how far it got.
 //
-// It resets the 65816 into the ROM, runs it for a number of cycles, and
-// then prints the I/O registers the ROM used that GSMMU doesn't handle
-// yet, where the CPU spent its time, the last instructions it ran, and the
-// 40- or 80-column text screen. With -e it's a test: it exits 0 only if
-// that text is on the screen.
+// It resets the 65816 into the ROM, runs it for a number of cycles,
+// and then prints the I/O registers the ROM used that GSMMU doesn't
+// handle yet, where the CPU spent its time, the last instructions it
+// ran, and the 40- or 80-column text screen. With -e sets exit code
+// for testing: it exits 0 only if the specified text is on the
+// screen. Useful for figuring out what to work on next.
 //
-// The ROM isn't in the tree. ROM 3 comes as two chips, 341-0728 (banks
-// $FC-$FD) and 341-0748 (banks $FE-$FF); cat them together in that order
-// to get the 256K image. A dump of 341-0748 read with its top address
-// line the usual way has its two 64K halves swapped: bank $FF has to end
-// with the reset vector ($FA62 at $FF/FFFC).
+// The ROM isn't in the tree. ROM 3 comes as two chips, 341-0728
+// (banks $FC-$FD) and 341-0748 (banks $FE-$FF); cat them together in
+// that order to get the 256K image. A dump of 341-0748 read with its
+// top address line the usual way has its two 64K halves swapped: bank
+// $FF has to end with the reset vector ($FA62 at $FF/FFFC).
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,7 +27,7 @@
 #include "filemanager.h"
 #include "iigs/gsmmu.h"
 
-// cpu816.cpp's Serialize() writes through this; nothing here does
+// cpu816.cpp's Serialize() needs this
 FileManager *g_filemanager = NULL;
 
 static Cpu816 cpu;
@@ -55,8 +56,9 @@ static void logIO(uint8_t reg, bool isWrite, uint8_t val)
   }
 }
 
-// The ADB commands nobody answered: the command byte, its length, the
-// PC that sent it, and how many times
+// The ADB commands unanswered: the command byte, its length, the PC
+// that sent it, and how many times. Useful for seeing what might be
+// something we need to look at next
 struct ADBUse {
   long count;
   uint8_t len;
@@ -119,9 +121,13 @@ static std::vector<std::string> screen()
 static void usage(const char *me)
 {
   fprintf(stderr,
-          "usage: %s -r rom [-c millions] [-e text] [-t n] [-q]\n"
+          "usage: %s -r rom [-c millions] [-R] [-k keys] [-a millions]\n"
+          "       [-e text] [-t n] [-q]\n"
           "  -r  the 256K ROM 3 image\n"
           "  -c  millions of CPU cycles to run (default 30)\n"
+          "  -R  then press Control-Reset\n"
+          "  -k  then type these keys (\\r is Return)\n"
+          "  -a  millions of cycles to run after each of those (default 5)\n"
           "  -e  exit 0 only if this text is on the screen\n"
           "  -t  instructions to show from the end of the run (default 24)\n"
           "  -q  just the screen and the verdict\n",
@@ -134,14 +140,20 @@ int main(int argc, char *argv[])
   const char *romPath = NULL;
   const char *expect = NULL;
   long millions = 30;
+  long after = 5;
+  bool pressReset = false;
+  const char *keys = NULL;
   int traceLen = 24;
   bool quiet = false;
   int ch;
 
-  while ((ch = getopt(argc, argv, "r:c:e:t:q")) != -1) {
+  while ((ch = getopt(argc, argv, "r:c:Rk:a:e:t:q")) != -1) {
     switch (ch) {
     case 'r': romPath = optarg; break;
     case 'c': millions = atol(optarg); break;
+    case 'R': pressReset = true; break;
+    case 'k': keys = optarg; break;
+    case 'a': after = atol(optarg); break;
     case 'e': expect = optarg; break;
     case 't': traceLen = atoi(optarg); break;
     case 'q': quiet = true; break;
@@ -178,12 +190,48 @@ int main(int argc, char *argv[])
   long steps = 0;
   int64_t limit = (int64_t)millions * 1000000;
 
-  while (cpu.cycles < limit && !cpu.stopped) {
-    uint32_t pc = ((uint32_t)cpu.pbr << 16) | cpu.pc;
-    trace[steps % trace.size()] = pc;
-    pages[pc >> 8]++;
-    cpu.step();
-    steps++;
+  // Runs until the cycle count reaches limit, or until() returns true
+  auto run = [&](bool (*until)()) {
+    while (cpu.cycles < limit && !cpu.stopped && !(until && until())) {
+      uint32_t pc = ((uint32_t)cpu.pbr << 16) | cpu.pc;
+      trace[steps % trace.size()] = pc;
+      pages[pc >> 8]++;
+      cpu.step();
+      steps++;
+    }
+  };
+  run(NULL);
+
+  if (pressReset) {
+    // Control-Reset, as aiie-gs-sdl does it
+    mmu.adb.setModifiers(ADBMOD_CONTROL);
+    mmu.Reset();
+    cpu.Reset();
+    mmu.adb.setModifiers(0);
+    limit = cpu.cycles + after * 1000000;
+    run(NULL);
+  }
+
+  if (keys) {
+    // One key at a time: down until the program clears the strobe (or a
+    // second goes by), then up
+    for (const char *k = keys; *k; k++) {
+      uint8_t c = *k;
+      if (c == '\\' && k[1] == 'r') {
+        c = 0x0D;
+        k++;
+      }
+      mmu.adb.keyDown(c, false);
+      limit = cpu.cycles + 2800000;
+      run([]() { return !mmu.adb.keyWaiting(); });
+      mmu.adb.keyUp();
+      if (mmu.adb.keyWaiting())
+        printf("key $%02X was never read\n", c);
+      limit = cpu.cycles + 100000;
+      run(NULL);
+    }
+    limit = cpu.cycles + after * 1000000;
+    run(NULL);
   }
 
   if (!quiet) {
