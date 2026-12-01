@@ -36,6 +36,10 @@ class SDLDisplay : public PhysicalDisplay {
   virtual void cacheDoubleWidePixel(uint16_t x, uint16_t y, uint8_t color);
   void cacheDoubleWidePixel(uint16_t x, uint16_t y, uint32_t packedColor);
 
+  // A whole picture (0x00RRGGBB) scaled to fill the window, so the
+  // IIgs can draw its own frame
+  void cacheFrame(const uint32_t *rgb, uint16_t w, uint16_t h);
+
   void windowResized(uint32_t w, uint32_t h);
   void setWindowSize(uint32_t w, uint32_t h);
   SDL_Window *getWindow() { return screen; }

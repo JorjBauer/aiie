@@ -10,43 +10,10 @@
 
 #include "iigs/gsmmu.h"
 #include "iigs/gsdisplay.h"
-#include "physicaldisplay.h"
 #include "font.h"
 
-// GSDisplay never calls these, and the real ones (physicaldisplay.cpp)
-// need the //e's VM and UI, so use these stubs for the test
-void PhysicalDisplay::redraw() {}
-void PhysicalDisplay::drawCharacter(uint8_t, uint16_t, uint16_t, char) {}
-void PhysicalDisplay::drawString(uint8_t, uint16_t, uint16_t, const char *) {}
-
-#define W 560
-#define H 192
-static uint8_t fb[H][W];
-
-// 40 columns arrive as double-wide pixels; we store both halves, so every
-// mode is checked at 560 across
-class RecordingDisplay : public PhysicalDisplay {
- public:
-  virtual void blit() {}
-  virtual void flush() {}
-  virtual void drawUIImage(uint8_t) {}
-  virtual void drawDriveActivity(int8_t, int8_t, int8_t, int8_t) {}
-  virtual void drawImageOfSizeAt(const uint8_t *, uint16_t, uint16_t,
-                                 uint16_t, uint16_t) {}
-  virtual void drawPixel(uint16_t, uint16_t, uint16_t) {}
-  virtual void clrScr(uint8_t) {}
-  virtual void cachePixel(uint16_t x, uint16_t y, uint8_t c) {
-    if (x < W && y < H) fb[y][x] = c;
-  }
-  virtual void cacheDoubleWidePixel(uint16_t x, uint16_t y, uint8_t c) {
-    cachePixel(x * 2, y, c);
-    cachePixel(x * 2 + 1, y, c);
-  }
-};
-
 static GSMMU mmu;
-static RecordingDisplay rec;
-static GSDisplay gs(&mmu, &rec);
+static GSDisplay gs(&mmu);
 static int failures = 0;
 
 static uint16_t rowBase(int row)
@@ -68,8 +35,17 @@ static void clearText(uint8_t v)
 
 static void frame()
 {
-  memset(fb, 0xEE, sizeof(fb));   // nothing GSDisplay could draw
+  memset(gs.frame, 0xEE, sizeof(gs.frame));   // nothing GSDisplay could draw
   gs.draw();
+}
+
+// A pixel of the //e's 560x192 picture as one of the 16 colors, or -1
+static int px(int x, int y)
+{
+  uint32_t rgb = gs.frame[GS_II_Y + y][GS_II_X + x];
+  for (int c = 0; c < 16; c++)
+    if (GSDisplay::appleColor(c) == rgb) return c;
+  return -1;
 }
 
 // Checks one cell: x is in 560-wide pixels, each glyph pixel is 'scale'
@@ -83,7 +59,7 @@ static void expectCell(const char *what, int x, int row, const unsigned char *gl
       bool lit = glyph[y] & (1 << px);
       uint8_t want = (lit != inverse) ? fg : bg;
       for (int s = 0; s < scale; s++) {
-        uint8_t got = fb[row * 8 + y][x + px * scale + s];
+        int got = ::px(x + px * scale + s, row * 8 + y);
         if (got != want) {
           if (!bad)
             printf("FAIL %s: pixel (%d,%d) is %d, wanted %d\n", what,
@@ -94,19 +70,6 @@ static void expectCell(const char *what, int x, int row, const unsigned char *gl
     }
   if (bad) failures++;
   else printf("ok   %s\n", what);
-}
-
-static void expectFill(const char *what, int y0, int y1, uint8_t color)
-{
-  for (int y = y0; y < y1; y++)
-    for (int x = 0; x < W; x++)
-      if (fb[y][x] != color) {
-        printf("FAIL %s: pixel (%d,%d) is %d, wanted %d\n", what, x, y,
-               fb[y][x], color);
-        failures++;
-        return;
-      }
-  printf("ok   %s\n", what);
 }
 
 static const unsigned char *uc(char c) { return &ucase_glyphs[(c & 0x3F) * 8]; }
@@ -173,14 +136,11 @@ int main()
   expectCell("ALTCHAR on: $40 is MouseText", 0, 0, &mousetext_glyphs[0], false, 0xF, 0x0, 2);
   mmu.altchar = false;
 
-  // Graphics: black until we draw them, with mixed mode's four text lines
+  // Mixed mode's four text lines (test-gsvideo checks the graphics)
   mmu.slowRam[rowBase(20)] = 0xCD;   // 'M'
   mmu.text = false;
-  frame();
-  expectFill("graphics: all black (no graphics modes yet)", 0, 192, 0);
   mmu.mixed = true;
   frame();
-  expectFill("mixed: graphics part black", 0, 160, 0);
   expectCell("mixed: text in row 20", 0, 20, uc('M'), false, 0xF, 0x0, 2);
 
   if (failures) {

@@ -4,39 +4,69 @@
 #include <stdint.h>
 
 class GSMMU;
-class PhysicalDisplay;
 
-// The IIgs's video, drawn from the Mega II's RAM in banks $E0 and $E1.
-// So far that's just the //e text modes, 40 and 80 columns, in the
-// colors TEXTCOL ($C022) sets: the foreground in the high nibble and the
-// background in the low one (Apple IIgs Hardware Reference p. 62, Table
-// 4-3). Those are the //e's lores colors in the //e's order, so the
-// physical displays' palette (the c_* values in appledisplay.h) works
-// unchanged.
+// The IIgs's video, drawn from the Mega II's RAM in banks $E0 and $E1:
+// the //e's text, lores, hires, and double hires modes, and super
+// hires.
 //
-// I'm following the pattern from AppleDisplay, drawing through a
-// PhysicalDisplay class: 40 columns as double-wide pixels on a
-// 280x192 screen, 80 columns as single ones on 560x192.
+// Super hires is 640 pixels wide with 4096 colors, which doesn't fit
+// the //e's PhysicalDisplay interface (16 indexed colors at the //e's
+// bezel inset). So we draw each frame into our own RGB frame buffer
+// and the front-end scales it to its window. The frame is 800x240, so
+// SDL's 800x480 window doubles each line. Super hires sits in the
+// middle at 640x200; the //e modes are 560x192 (each 40-column or
+// hires pixel is two of ours) and also sit in the middle, unscaled.
+// Everything around the picture is the border color ($C034).
 //
-// FIXME: no graphics modes, no border ($C034), no flashing
-// characters, no monochrome ($C021), and no alternate character sets
-// ($C02B). Just bootstrapping...
+// The 16 //e colors (text, border, lores, hires, and double hires) are
+// the master color values in Apple IIgs Technical Note #63.
+//
+// This is the RGB output, so we ignore the Monochrome/Color register
+// ($C021): it only changes the composite video (Hardware Reference p.
+// 83, Table 4-13).
+//
+// FIXME: no flashing characters, no alternate character sets ($C02B),
+// and the mode is read once per frame, so a program that changes
+// modes partway down the screen gets whatever was set at the start of
+// the frame.
+
+#define GS_FRAME_W 800
+#define GS_FRAME_H 240
+
+// Where the //e's 560x192 picture and super hires's 640x200 sit
+#define GS_II_X  ((GS_FRAME_W - 560) / 2)
+#define GS_II_Y  ((GS_FRAME_H - 192) / 2)
+#define GS_SHR_X ((GS_FRAME_W - 640) / 2)
+#define GS_SHR_Y ((GS_FRAME_H - 200) / 2)
 
 class GSDisplay {
  public:
-  GSDisplay(GSMMU *mmu, PhysicalDisplay *display);
+  GSDisplay(GSMMU *mmu);
 
   // Draws the whole screen as the video switches have it now
   void draw();
 
+  // One of the 16 //e colors as 0x00RRGGBB
+  static uint32_t appleColor(uint8_t c);
+
+  // The last frame drawn, 0x00RRGGBB
+  uint32_t frame[GS_FRAME_H][GS_FRAME_W];
+
  protected:
+  void fill(uint32_t rgb);
+  void put(uint16_t x, uint16_t y, uint32_t rgb);   // in the //e's 560x192
+
   void drawText(uint8_t firstRow);
   void drawCell(uint16_t x, uint8_t row, uint8_t c, bool wide,
-                uint8_t fg, uint8_t bg);
-  void clearRows(uint8_t firstRow, uint8_t lastRow, uint8_t color);
+                uint32_t fg, uint32_t bg);
+  void drawLores(uint8_t lastRow);
+  void drawHires(uint8_t lastLine);
+  void drawDoubleHires(uint8_t lastLine);
+  void drawSuperHires();
+
+  uint16_t graphicsPage(uint16_t page1);
 
   GSMMU *mmu;
-  PhysicalDisplay *display;
 };
 
 #endif

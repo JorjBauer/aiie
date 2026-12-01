@@ -224,7 +224,7 @@ int main(int argc, char *argv[])
   if (diskPath)
     hd32.insertDisk(0, diskPath);
 
-  GSDisplay video(&mmu, display);
+  GSDisplay *video = new GSDisplay(&mmu);   // its frame is 750K
   cpu.SetBus(&mmu);
   cpu.Reset();
 
@@ -240,7 +240,8 @@ int main(int argc, char *argv[])
     if (cpu.stopped)
       mmu.ticks = target;   // after STP the video still runs
 
-    video.draw();
+    video->draw();
+    display->cacheFrame(&video->frame[0][0], GS_FRAME_W, GS_FRAME_H);
     display->blit();
     frames++;
 
@@ -262,7 +263,7 @@ int main(int argc, char *argv[])
       SDL_Delay((Uint32)((due - now) * 1000));
   }
 
-  if (pngPath && !display->savePng(pngPath, true))
+  if (pngPath && !display->savePng(pngPath))
     fprintf(stderr, "%s: couldn't save the screen\n", pngPath);
 
   delete display;   // and SDL_Quit

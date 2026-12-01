@@ -59,7 +59,7 @@ TEENSY_SDIMAGE ?= AIIE.HEX
 # board in bootloader mode (you may need to press the button on the Teensy).
 PORT          ?=
 
-.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gstext test-gskbd
+.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gstext test-gsvideo test-gskbd
 .PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage
 
 all:
@@ -311,7 +311,15 @@ tests/test-gstext: $(GSTEXTTEST_SRCS) iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h i
 test-gstext: tests/test-gstext
 	./tests/test-gstext
 
-GSKBDTEST_SRCS = tests/test-gskbd.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp
+GSVIDEOTEST_SRCS = tests/test-gsvideo.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp
+
+tests/test-gsvideo: $(GSVIDEOTEST_SRCS) iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h apple/textglyph.h
+	g++ -Wall -g -O2 -I . -I apple $(GSVIDEOTEST_SRCS) -o tests/test-gsvideo
+
+test-gsvideo: tests/test-gsvideo
+	./tests/test-gsvideo
+
+GSKBDTEST_SRCS =tests/test-gskbd.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp
 
 tests/test-gskbd: $(GSKBDTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h
 	g++ -Wall -g -O2 -I . $(GSKBDTEST_SRCS) -o tests/test-gskbd
