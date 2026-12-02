@@ -27,5 +27,6 @@ tests/test-gsrom
 tests/test-gstext
 tests/test-gskbd
 tests/test-gsvideo
+tests/test-gsirq
 tests/gshd-disk.img
 aiie-gs-sdl

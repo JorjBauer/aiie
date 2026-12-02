@@ -19,6 +19,11 @@ GSMMU::GSMMU()
   memset(cardRom, 0xFF, sizeof(cardRom));
   ticks = 0;
   lastOpcode = 0;
+  cpu = NULL;
+  line = 0;
+  nextEvent = 65 * 14;
+  nextSecond = 14318180;
+  vblCount = 0;
   Reset();
 }
 
@@ -60,6 +65,7 @@ void GSMMU::Reset()
   slotromsel = 0;
   langsel = 0;
   inten = 0;
+  intflag = 0;
   diskreg = 0;
   vgcint = 0;
   monochrome = 0;
@@ -73,6 +79,7 @@ void GSMMU::Reset()
   iwm.Reset();
   for (uint8_t n = 1; n < 8; n++)
     if (cards[n]) cards[n]->busReset();
+  updateIrq();
 }
 
 void GSMMU::insertCard(uint8_t n, Slot *card)
@@ -133,6 +140,90 @@ bool GSMMU::slowAccess(uint8_t bank, uint16_t a)
 void GSMMU::tick(bool slow)
 {
   ticks += slow ? 14 : 5;
+  if (ticks >= nextEvent)
+    runEvents();
+}
+
+void GSMMU::idle(int64_t limit)
+{
+  int64_t t = nextEvent < limit ? nextEvent : limit;
+  if (t > ticks)
+    ticks = t;
+  if (ticks >= nextEvent)
+    runEvents();
+}
+
+// ---- interrupts ------------------------------------------------------------
+
+// The timed interrupts, as each line starts (lines are 65 Mega II
+// cycles; see vertCount())
+void GSMMU::runEvents()
+{
+  while (ticks >= nextEvent) {
+    line++;
+    nextEvent += 65 * 14;
+    int l = line % 262;
+
+    // The scan-line interrupt happens when the right-hand border
+    // starts (p. 58), which is the end of the line, since the picture
+    // is the last 40 cycles of each line. So we raise it for SHR line
+    // l-1 as line l starts. Only in super hires, and from the line's
+    // SCB.
+    if (l >= 1 && l <= 200 && (newvideo & 0x80) &&
+        (slowRam[BANK1 + 0x9D00 + l - 1] & 0x40))
+      vgcint |= VGC_SCAN;
+
+    // The quarter-second interrupt is every 16 VBLs: the
+    // Firmware Reference gives 0.26667 seconds (p. 180), and calls
+    // $C047 "Clear the VBL/3.75Hz interrupt flags" (p. 288).
+    if (l == 192) {
+      vblCount++;
+      if (inten & INT_VBL)
+        intflag |= INT_VBL;
+      if (!(vblCount & 15) && (inten & INT_QSEC))
+        intflag |= INT_QSEC;
+      adb.vbl();
+    }
+  }
+
+  // The clock chip's 1Hz, through the VGC (Firmware Reference p. 176)
+  if (ticks >= nextSecond) {
+    nextSecond += 14318180;
+    vgcint |= VGC_SECOND;
+  }
+
+  updateIrq();
+}
+
+uint8_t GSMMU::irqSources()
+{
+  uint8_t s = 0;
+  if (intflag & INT_VBL) s |= GSIRQ_VBL;
+  if (intflag & INT_QSEC) s |= GSIRQ_QSEC;
+  if ((vgcint & VGC_SCAN) && (vgcint & VGC_SCANEN)) s |= GSIRQ_SCAN;
+  if ((vgcint & VGC_SECOND) && (vgcint & VGC_SECONDEN)) s |= GSIRQ_SECOND;
+  uint8_t a = adb.irq();
+  if (a & ADBST_KEYFULL) s |= GSIRQ_ADBKEY;
+  if (a & ADBST_DATAFULL) s |= GSIRQ_ADBDATA;
+  if (a & ADBST_MOUSEFULL) s |= GSIRQ_ADBMOUSE;
+  return s;
+}
+
+void GSMMU::updateIrq()
+{
+  if (!cpu)
+    return;
+  if (irqSources())
+    cpu->assertIrq(IRQ816SRC_GS);
+  else
+    cpu->deassertIrq(IRQ816SRC_GS);
+}
+
+// Bit 7 is set while a status bit and its enable are both set (p. 60)
+uint8_t GSMMU::readVgcint()
+{
+  bool any = (irqSources() & (GSIRQ_SCAN | GSIRQ_SECOND)) != 0;
+  return vgcint | (any ? VGC_INT : 0);
 }
 
 uint16_t GSMMU::vertCount()
@@ -235,8 +326,11 @@ uint8_t GSMMU::read(uint32_t addr, uint8_t kind)
       // come from ROM, whatever the language card is set to
       if ((kind & B816_VPB) && a >= 0xFFE0)
         return rom[ROM_BANK_FF + a];
-      if (a < 0xC100)
-        return ioRead(a & 0xFF);
+      if (a < 0xC100) {
+        uint8_t v = ioRead(a & 0xFF);
+        updateIrq();
+        return v;
+      }
       if (a < 0xD000) {
         // Slot ROMs. Reads 0xFF for no card.
         // FIXME: that should be the floating bus, and there's no $C800
@@ -279,9 +373,10 @@ void GSMMU::write(uint32_t addr, uint8_t val, uint8_t kind)
     bool mega = bank >= 0xE0;
     bool iolc = mega || !(shadow & SHAD_IOLC);
     if (iolc && a >= 0xC000) {
-      if (a < 0xC100)
+      if (a < 0xC100) {
         ioWrite(a & 0xFF, val);
-      else if (a >= 0xD000 && lcWrite)
+        updateIrq();
+      } else if (a >= 0xD000 && lcWrite)
         *lcRamFor(bank, a) = val;
       return;
     }
@@ -347,7 +442,8 @@ uint8_t GSMMU::ioRead(uint8_t reg)
 
   case 0x21: return monochrome;
   case 0x22: return textcol;
-  case 0x23: return vgcint;
+  case 0x23: return readVgcint();
+  case 0x24: return adb.readMouse();
   case 0x25: return adb.readModifiers();
   case 0x26: return adb.readData();
   case 0x27: return adb.readStatus();
@@ -370,7 +466,14 @@ uint8_t GSMMU::ioRead(uint8_t reg)
   case 0x3E: return soundaddr & 0xFF;
   case 0x3F: return soundaddr >> 8;
   case 0x41: return inten;
-  case 0x46: return 0;   // INTFLAG: no interrupts yet
+  // INTFLAG. AN3 is the double hires switch: $C05E clears it and turns
+  // double hires on.
+  case 0x46:
+    return (dhires ? 0 : INTFLAG_AN3) | intflag |
+      ((cpu && cpu->irqPending) ? INTFLAG_IRQ : 0);
+  case 0x47:
+    intflag &= ~(INT_VBL | INT_QSEC);
+    return 0;
   // The Command and Option keys are the //e's Open Apple and Closed
   // Apple keys (Hardware Reference glossary, pp. 283 and 291), which
   // also present as buttons 0 and 1
@@ -427,7 +530,10 @@ void GSMMU::ioWrite(uint8_t reg, uint8_t v)
 
   case 0x21: monochrome = v; return;
   case 0x22: textcol = v; return;
-  case 0x23: vgcint = (vgcint & 0xF0) | (v & 0x0F); return;
+  case 0x23:
+    vgcint = (vgcint & (VGC_SECOND | VGC_SCAN)) |
+      (v & (VGC_SECONDEN | VGC_SCANEN));
+    return;
   case 0x26: adb.writeCommand(v); return;
   case 0x27: adb.writeStatus(v); return;
   case 0x29: newvideo = v; return;
@@ -435,7 +541,10 @@ void GSMMU::ioWrite(uint8_t reg, uint8_t v)
   case 0x2D: slotromsel = v & 0xF6; return;
   case 0x30: return;   // the speaker
   case 0x31: diskreg = v; return;
-  case 0x32: vgcint &= ~(v & 0x60); return;
+  case 0x32:
+    // A 0 clears that status bit; a 1 changes nothing (p. 61)
+    vgcint &= ~(~v & (VGC_SECOND | VGC_SCAN));
+    return;
   case 0x33: clockdata = v; return;
   case 0x34:
     // Bit 7 starts a clock chip transfer and stays set until it's complete.
@@ -451,7 +560,9 @@ void GSMMU::ioWrite(uint8_t reg, uint8_t v)
   case 0x3E: soundaddr = (soundaddr & 0xFF00) | v; return;
   case 0x3F: soundaddr = (soundaddr & 0x00FF) | (v << 8); return;
   case 0x41: inten = v & 0x1F; return;
-  case 0x47: return;   // clear the VBL and quarter-second interrupts
+  case 0x47:   // clears the VBL and quarter-second interrupts
+    intflag &= ~(INT_VBL | INT_QSEC);
+    return;
 
   case 0x50: text = false; return;
   case 0x51: text = true; return;
@@ -523,6 +634,12 @@ uint8_t GSMMU::soundRead()
   uint8_t v = sounddata;
   if (soundctl & 0x40)
     sounddata = docRam[soundaddr];
+  else if ((soundaddr & 0xFF) == 0xE0)
+    // The Oscillator Interrupt register: bit 7 is 1 when no oscillator
+    // has interrupted (Hardware Reference p. 109, Table 5-3). The ROM's
+    // interrupt handler asks the DOC first, so a 0 here would claim
+    // every interrupt for the sound chip.
+    sounddata = 0x80;
   else
     sounddata = docRegs[soundaddr & 0xFF];
   if (soundctl & 0x20)

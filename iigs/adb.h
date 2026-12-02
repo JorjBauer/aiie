@@ -20,9 +20,13 @@
 // register ($C000) and Modifier Key register ($C025). The front end
 // does the translating, and hands us ASCII and the modifier keys.
 //
-// FIXME: no mouse, no interrupts, the microcontroller answers
-// immediately, and we have no ADB microcontroller repeat so the
-// front-end is still driving key repeat rates.
+// Mouse: the microcontroller polls it and writes what it moved to the
+// Mouse Data register ($C024). The front end sends us the motion and
+// the button info.
+//
+// FIXME: the microcontroller answers immediately, it sends no SRQ,
+// abort, or flush status bytes, and we have no ADB microcontroller
+// repeat so the front-end is still driving key repeat rates.
 
 // ADB Status register ($C027), Hardware Reference p. 132, Table 6-7
 #define ADBST_MOUSEFULL  0x80   // the Mouse Data register is full
@@ -31,7 +35,7 @@
 #define ADBST_DATAINT    0x10   // data interrupt enable (read/write)
 #define ADBST_KEYFULL    0x08   // the Keyboard Data register is full
 #define ADBST_KEYINT     0x04   // keyboard interrupt enable (read/write)
-#define ADBST_MOUSEX     0x02   // the mouse register holds X, not Y
+#define ADBST_MOUSEX     0x02   // the Y byte is next (see adb.cpp)
 #define ADBST_CMDFULL    0x01   // the Command register is full
 #define ADBST_WRITABLE   (ADBST_MOUSEINT | ADBST_DATAINT | ADBST_KEYINT)
 
@@ -75,6 +79,21 @@ class ADB {
   void setModifiers(uint8_t m);   // the ADBMOD_KEYS bits
   bool keyWaiting() { return keyData & 0x80; }   // the strobe is set
 
+  // The mouse, used from the 65816: X, then Y (see adb.cpp)
+  uint8_t readMouse();            // $C024
+
+  // The mouse, as used from the front end. Motion adds up until the
+  // microcontroller next passes it on.
+  void mouseMove(int dx, int dy);
+  void mouseButton(bool down);
+
+  // The microcontroller's mouse poll. We do it once a frame at VBL.
+  void vbl();
+
+  // The registers that are full with their interrupt enabled: the
+  // ADBST_MOUSEFULL, ADBST_DATAFULL, and ADBST_KEYFULL bits
+  uint8_t irq();
+
   // Gets each complete command we don't answer yet: the command byte
   // and how many bytes it was in all, data included
   void (*unhandledCommand)(uint8_t cmd, uint8_t len);
@@ -102,6 +121,7 @@ class ADB {
   uint8_t keyData;         // bit 7 is the strobe
   bool keyFull;            // ADBST_KEYFULL
   uint8_t modifiers;
+  bool deskKeysSent;       // Control-Command-Escape, until keyUp()
 
   // The command being written, a byte at a time
   uint8_t cmd[10];
@@ -111,6 +131,16 @@ class ADB {
   // Bytes waiting for the 65816 to read them from $C026
   uint8_t reply[16];
   uint8_t replyHead, replyCount;
+
+  // The Mouse Data register: an X byte and a Y byte, and which one is
+  // next. The motion and button the microcontroller hasn't passed on
+  // yet are kept across Reset() and Sync, like the keys.
+  uint8_t mouseY, mouseX;
+  bool mouseFull;          // ADBST_MOUSEFULL
+  bool mouseYNext;         // ADBST_MOUSEX (see adb.cpp)
+  int pendingX, pendingY;
+  bool buttonDown;         // what the user is doing now
+  bool buttonSent;         // what the 65816 has been told
 };
 
 #endif

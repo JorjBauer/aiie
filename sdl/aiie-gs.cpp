@@ -20,7 +20,16 @@
 // Command key, Option is Option, and F12 is Reset (with Control, as
 // on the IIgs).
 //
-// FIXME: no mouse, no sound, and no floppy or 3.5" drives yet.
+// The host's mouse is the ADB mouse whenever the pointer is in the
+// window. It isn't captured, so the two pointers drift apart at the
+// edges of the window.
+//
+// -m scripts the mouse, for testing without anyone at the window: a
+// list of "seconds,dx,dy,button" separated by semicolons. At each
+// emulated time it moves the mouse by dx and dy and sets the button
+// (1 is down).
+//
+// FIXME: no sound, and no floppy or 3.5" drives yet.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -165,14 +174,49 @@ static void handleKey(const SDL_KeyboardEvent &e)
   }
 }
 
+// The window doubles each line, so the mouse moves half as far down as
+// across. We keep the odd half pixel for the next move.
+static void mouseMotion(int xrel, int yrel)
+{
+  static int halfY = 0;
+  halfY += yrel;
+  int dy = halfY / 2;
+  halfY -= dy * 2;
+  mmu.adb.mouseMove(xrel, dy);
+}
+
+// One step of a -m script
+struct MouseStep {
+  double when;
+  int dx, dy;
+  bool button;
+};
+
+static bool parseMouseScript(const char *s, std::vector<MouseStep> *steps)
+{
+  while (*s) {
+    MouseStep m;
+    int b, used;
+    if (sscanf(s, "%lf,%d,%d,%d%n", &m.when, &m.dx, &m.dy, &b, &used) != 4)
+      return false;
+    m.button = b;
+    steps->push_back(m);
+    s += used;
+    if (*s == ';') s++;
+  }
+  return true;
+}
+
 static void usage(const char *me)
 {
   fprintf(stderr,
-          "usage: %s -r rom [-d image] [-x seconds] [-o shot.png]\n"
+          "usage: %s -r rom [-d image] [-x seconds] [-o shot.png] "
+          "[-m script]\n"
           "  -r  the 256K ROM 3 image\n"
           "  -d  a hard disk image, on the HD32 card in slot 7\n"
           "  -x  quit after this many emulated seconds\n"
-          "  -o  save the screen to this PNG when it quits\n",
+          "  -o  save the screen to this PNG when it quits\n"
+          "  -m  mouse script: \"seconds,dx,dy,button;...\"\n",
           me);
   exit(2);
 }
@@ -183,14 +227,22 @@ int main(int argc, char *argv[])
   const char *pngPath = NULL;
   const char *diskPath = NULL;
   double quitAfter = 0;
+  std::vector<MouseStep> mouseScript;
+  size_t nextMouseStep = 0;
   int ch;
 
-  while ((ch = getopt(argc, argv, "r:d:x:o:")) != -1) {
+  while ((ch = getopt(argc, argv, "r:d:x:o:m:")) != -1) {
     switch (ch) {
     case 'r': romPath = optarg; break;
     case 'd': diskPath = optarg; break;
     case 'x': quitAfter = atof(optarg); break;
     case 'o': pngPath = optarg; break;
+    case 'm':
+      if (!parseMouseScript(optarg, &mouseScript)) {
+        fprintf(stderr, "-m: expected seconds,dx,dy,button;...\n");
+        return 2;
+      }
+      break;
     default: usage(argv[0]);
     }
   }
@@ -226,6 +278,7 @@ int main(int argc, char *argv[])
 
   GSDisplay *video = new GSDisplay(&mmu);   // its frame is 750K
   cpu.SetBus(&mmu);
+  mmu.setCpu(&cpu);
   cpu.Reset();
 
   bool running = true;
@@ -235,10 +288,15 @@ int main(int argc, char *argv[])
 
   while (running) {
     int64_t target = mmu.ticks + TICKS_PER_FRAME;
-    while (mmu.ticks < target && !cpu.stopped)
-      cpu.step();
-    if (cpu.stopped)
-      mmu.ticks = target;   // after STP the video still runs
+    while (mmu.ticks < target) {
+      // A 65816 in WAI or STP makes no bus cycles, so the clock (and the
+      // interrupts that would wake it) has to move on without it. Once
+      // an interrupt is pending, step() wakes it from WAI.
+      if (cpu.stopped || (cpu.waiting && !cpu.irqPending && !cpu.nmiPending))
+        mmu.idle(target);
+      else
+        cpu.step();
+    }
 
     video->draw();
     display->cacheFrame(&video->frame[0][0], GS_FRAME_W, GS_FRAME_H);
@@ -251,6 +309,17 @@ int main(int argc, char *argv[])
         running = false;
       else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP)
         handleKey(e.key);
+      else if (e.type == SDL_MOUSEMOTION)
+        mouseMotion(e.motion.xrel, e.motion.yrel);
+      else if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP)
+        mmu.adb.mouseButton(e.type == SDL_MOUSEBUTTONDOWN);
+    }
+
+    while (nextMouseStep < mouseScript.size() &&
+           mouseScript[nextMouseStep].when <= mmu.ticks / MASTER_HZ) {
+      MouseStep &m = mouseScript[nextMouseStep++];
+      mmu.adb.mouseMove(m.dx, m.dy);
+      mmu.adb.mouseButton(m.button);
     }
 
     if (quitAfter > 0 && mmu.ticks / MASTER_HZ >= quitAfter)

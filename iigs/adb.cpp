@@ -13,6 +13,9 @@ ADB::ADB()
   keyData = 0;
   keyFull = false;
   modifiers = 0;
+  pendingX = pendingY = 0;
+  buttonDown = buttonSent = false;
+  deskKeysSent = false;
   Reset();
 }
 
@@ -27,6 +30,8 @@ void ADB::Reset()
   status = 0;
   cmdLen = cmdNeed = 0;
   replyHead = replyCount = 0;
+  mouseY = mouseX = 0x80;
+  mouseFull = mouseYNext = false;
 }
 
 // How many bytes each command is, the command byte included, from the
@@ -186,15 +191,85 @@ uint8_t ADB::readData()
 uint8_t ADB::readStatus()
 {
   uint8_t v = status | (replyCount ? ADBST_DATAFULL : 0) |
-    (keyFull ? ADBST_KEYFULL : 0);
+    (keyFull ? ADBST_KEYFULL : 0) | (mouseFull ? ADBST_MOUSEFULL : 0) |
+    (mouseYNext ? ADBST_MOUSEX : 0);
   keyFull = false;
   return v;
 }
 
 void ADB::writeStatus(uint8_t v)
 {
-  // FIXME: the interrupt enables are kept, but nothing interrupts yet
   status = v & ADBST_WRITABLE;
+}
+
+// Each of the three interrupt enables goes with one full bit (p. 132)
+uint8_t ADB::irq()
+{
+  uint8_t v = 0;
+  if (mouseFull && (status & ADBST_MOUSEINT)) v |= ADBST_MOUSEFULL;
+  if (replyCount && (status & ADBST_DATAINT)) v |= ADBST_DATAFULL;
+  if (keyFull && (status & ADBST_KEYINT)) v |= ADBST_KEYFULL;
+  return v;
+}
+
+// "Read this register only twice in succession" (p. 130). The
+// Hardware Reference says the first read is Y and the second is X,
+// but that's wrong. With A2DeskTop on ROM 3, motion in the first byte
+// moves the pointer horizontally, and in the second it moves it
+// vertically. The Firmware Reference is correct, though (p. 280):
+// ADBST_MOUSEX is clear when X is next and set for Y, the opposite of
+// the Hardware Reference's Table 6-7, and ROM 3's mouse read
+// (FE/B1E1) confirms.
+uint8_t ADB::readMouse()
+{
+  if (!mouseYNext) {
+    mouseYNext = true;
+    return mouseX;
+  }
+  mouseYNext = false;
+  mouseFull = false;
+  return mouseY;
+}
+
+void ADB::mouseMove(int dx, int dy)
+{
+  pendingX += dx;
+  pendingY += dy;
+}
+
+void ADB::mouseButton(bool down)
+{
+  buttonDown = down;
+}
+
+// Each byte has a button in bit 7 (1 is up) and the motion in bits 6-0,
+// in two's complement (p. 131, Table 6-6). The Y byte has the button:
+// ROM 3 (FE/B14E) takes "button down" from the second byte's bit 7, and
+// a second button from the X byte's, which our mouse doesn't have.
+//
+// We keep the motion to +/-63: ROM 3 counts a byte with bits 5-0 clear
+// as no motion (FE/B116), so it would ignore -64. Motion that doesn't
+// fit is caught in the next poll cycle.
+static int clampDelta(int *pending)
+{
+  int d = *pending;
+  if (d < -63) d = -63;
+  if (d > 63) d = 63;
+  *pending -= d;
+  return d;
+}
+
+void ADB::vbl()
+{
+  if (mouseFull)
+    return;
+  if (!pendingX && !pendingY && buttonDown == buttonSent)
+    return;
+  buttonSent = buttonDown;
+  mouseX = 0x80 | (clampDelta(&pendingX) & 0x7F);
+  mouseY = (buttonSent ? 0 : 0x80) | (clampDelta(&pendingY) & 0x7F);
+  mouseFull = true;
+  mouseYNext = false;
 }
 
 // "The low-order seven bits of the byte at the keyboard data location
@@ -222,6 +297,22 @@ uint8_t ADB::clearStrobe()
 
 void ADB::keyDown(uint8_t ascii, bool keypad)
 {
+  // Control-Command-Escape isn't a key: the microcontroller sends the
+  // 65816 a status byte with bit 5 set ("Desktop Manager key sequence
+  // pressed", Firmware Reference p. 196, Table 9-3) through the
+  // Command/Data register, and the interrupt invokes the Desk Manager.
+  //
+  // FIXME: the other status bytes (abort, the Control-Command-Delete
+  // flush, and SRQ)
+  if (ascii == 0x1B && (modifiers & ADBMOD_CONTROL) &&
+      (modifiers & ADBMOD_COMMAND)) {
+    // Only one press, no repeats
+    if (!deskKeysSent)
+      respond(0x20);
+    deskKeysSent = true;
+    return;
+  }
+
   keyData = 0x80 | (ascii & 0x7F);
   keyFull = true;
   modifiers |= ADBMOD_KEYDOWN;
@@ -237,6 +328,7 @@ void ADB::keyDown(uint8_t ascii, bool keypad)
 void ADB::keyUp()
 {
   modifiers &= ~ADBMOD_KEYDOWN;
+  deskKeysSent = false;
 }
 
 // FIXME: when a modifier changes with no other key down, the

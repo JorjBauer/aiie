@@ -65,6 +65,15 @@ struct ADBUse {
 };
 static std::map<uint8_t, ADBUse> adbUses;
 
+// The IRQs the 65816 handled, counted for each source that was
+// holding the line at the time (by GSIRQ_ bit). A source that's never
+// cleared shows up here as a very big number.
+static const char *irqNames[] = {
+  "VBL", "quarter-second", "scan line", "one second", "ADB keyboard",
+  "ADB data", "ADB mouse"
+};
+static long irqTaken[sizeof(irqNames) / sizeof(irqNames[0])];
+
 static void logADB(uint8_t cmd, uint8_t len)
 {
   std::map<uint8_t, ADBUse>::iterator it = adbUses.find(cmd);
@@ -120,12 +129,13 @@ static std::vector<std::string> screen()
 static void usage(const char *me)
 {
   fprintf(stderr,
-          "usage: %s -r rom [-d image] [-c millions] [-R] [-k keys]\n"
+          "usage: %s -r rom [-d image] [-c millions] [-R] [-D] [-k keys]\n"
           "       [-a millions] [-e text] [-t n] [-q]\n"
           "  -r  the 256K ROM 3 image\n"
           "  -d  a hard disk image, on the HD32 card in slot 7\n"
           "  -c  millions of CPU cycles to run (default 30)\n"
           "  -R  then press Control-Reset\n"
+          "  -D  then press Control-Command-Escape\n"
           "  -k  then type these keys (\\r is Return)\n"
           "  -a  millions of cycles to run after each of those (default 5)\n"
           "  -e  exit 0 only if this text is on the screen\n"
@@ -143,18 +153,20 @@ int main(int argc, char *argv[])
   long millions = 30;
   long after = 5;
   bool pressReset = false;
+  bool deskManager = false;
   const char *keys = NULL;
   int traceLen = 24;
   bool quiet = false;
   int ch;
 
-  while ((ch = getopt(argc, argv, "r:d:c:Rk:a:e:t:q")) != -1) {
+  while ((ch = getopt(argc, argv, "r:d:c:Rk:Da:e:t:q")) != -1) {
     switch (ch) {
     case 'r': romPath = optarg; break;
     case 'd': diskPath = optarg; break;
     case 'c': millions = atol(optarg); break;
     case 'R': pressReset = true; break;
     case 'k': keys = optarg; break;
+    case 'D': deskManager = true; break;
     case 'a': after = atol(optarg); break;
     case 'e': expect = optarg; break;
     case 't': traceLen = atoi(optarg); break;
@@ -191,6 +203,7 @@ int main(int argc, char *argv[])
   mmu.unhandledIO = logIO;
   mmu.adb.unhandledCommand = logADB;
   cpu.SetBus(&mmu);
+  mmu.setCpu(&cpu);
   cpu.Reset();
 
   // Where the time went, a page (256 bytes) at a time, and the last few
@@ -206,6 +219,14 @@ int main(int argc, char *argv[])
       uint32_t pc = ((uint32_t)cpu.pbr << 16) | cpu.pc;
       trace[steps % trace.size()] = pc;
       pages[pc >> 8]++;
+      // WAI makes no bus cycles, so move the clock on to the next line
+      if (cpu.waiting && !cpu.irqPending && !cpu.nmiPending)
+        mmu.idle(INT64_MAX);
+      if (cpu.irqPending && !(cpu.flags & F816_I)) {
+        uint8_t src = mmu.irqSources();
+        for (size_t b = 0; b < sizeof(irqNames) / sizeof(irqNames[0]); b++)
+          if (src & (1 << b)) irqTaken[b]++;
+      }
       cpu.step();
       steps++;
     }
@@ -217,6 +238,15 @@ int main(int argc, char *argv[])
     mmu.adb.setModifiers(ADBMOD_CONTROL);
     mmu.Reset();
     cpu.Reset();
+    mmu.adb.setModifiers(0);
+    limit = cpu.cycles + after * 1000000;
+    run(NULL);
+  }
+
+  if (deskManager) {
+    mmu.adb.setModifiers(ADBMOD_CONTROL | ADBMOD_COMMAND);
+    mmu.adb.keyDown(0x1B, false);
+    mmu.adb.keyUp();
     mmu.adb.setModifiers(0);
     limit = cpu.cycles + after * 1000000;
     run(NULL);
@@ -271,6 +301,11 @@ int main(int argc, char *argv[])
              it->second.len, it->second.len == 1 ? "" : "s",
              it->second.firstPC >> 16, it->second.firstPC & 0xFFFF,
              it->second.count);
+
+    printf("\nIRQs taken, by the sources holding the line:\n");
+    for (size_t b = 0; b < sizeof(irqNames) / sizeof(irqNames[0]); b++)
+      if (irqTaken[b])
+        printf("  %-15s %ld\n", irqNames[b], irqTaken[b]);
 
     std::vector<std::pair<long, uint32_t> > hot;
     for (std::map<uint32_t, long>::iterator it = pages.begin(); it != pages.end(); ++it)

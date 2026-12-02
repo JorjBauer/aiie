@@ -19,10 +19,10 @@
 // handle yet goes to unhandledIO, so the harness can report it.
 //
 // FIXME: minimal implementation; slot cards get just their I/O and
-// $Cn00 ROM page (no $C800 space), no interrupts, no
-// disk drives on the IWM, and no SCC. The ADB microcontroller answers
-// only what the ROM requires, plus the keyboard. The clock chip just
-// returns 0.
+// $Cn00 ROM page (no $C800 space) and can't interrupt, no disk drives
+// on the IWM, and no SCC. The ADB microcontroller answers only what the
+// ROM requires, plus the keyboard and mouse. The clock chip just
+// returns 0, though its one-second interrupt works.
 
 // SHADOW ($C035): a set bit turns that shadowing off
 #define SHAD_TXTPG1   0x01   // text page 1, banks $00 and $01
@@ -35,6 +35,33 @@
 
 // CYAREG ($C036)
 #define CYA_FAST      0x80   // 2.8MHz when set, 1MHz when clear
+
+// INTEN ($C041) and INTFLAG ($C046), Firmware Reference pp. 286-288.
+// Bits 0-2 of each are the Mega II's mouse, which nothing on a
+// IIgs is wired to (its mouse is on the ADB), so we leave them 0.
+#define INT_QSEC      0x10   // the quarter-second interrupt
+#define INT_VBL       0x08   // the VBL interrupt
+#define INTFLAG_AN3   0x20   // INTFLAG: annunciator 3
+#define INTFLAG_IRQ   0x01   // INTFLAG: the IRQ line is asserted
+
+// VGCINT ($C023), Hardware Reference p. 60, Table 4-1
+#define VGC_INT       0x80   // a status bit and its enable are both set
+#define VGC_SECOND    0x40   // one-second status
+#define VGC_SCAN      0x20   // scan-line status
+#define VGC_SECONDEN  0x04   // one-second enable
+#define VGC_SCANEN    0x02   // scan-line enable
+
+// What's holding the IRQ line, from irqSources()
+#define GSIRQ_VBL     0x01
+#define GSIRQ_QSEC    0x02
+#define GSIRQ_SCAN    0x04
+#define GSIRQ_SECOND  0x08
+#define GSIRQ_ADBKEY  0x10
+#define GSIRQ_ADBDATA 0x20
+#define GSIRQ_ADBMOUSE 0x40
+
+// The source we use on the 65816's IRQ line
+#define IRQ816SRC_GS  0x0002
 
 class Slot;
 
@@ -53,6 +80,18 @@ class GSMMU : public Bus816 {
 
   virtual uint8_t read(uint32_t addr, uint8_t kind);
   virtual void write(uint32_t addr, uint8_t val, uint8_t kind);
+
+  // The 65816 whose IRQ line we drive
+  void setCpu(Cpu816 *c) { cpu = c; }
+
+  // Moves the clock forward with no bus cycles, while the 65816 is
+  // stopped (STP) or waiting (WAI), up to the next line or to limit,
+  // whichever is first. The interrupts that come due on the way are
+  // raised, so a WAI wakes.
+  void idle(int64_t limit);
+
+  // Every source holding the IRQ line now, as GSIRQ_ bits
+  uint8_t irqSources();
 
   // Reads RAM or ROM by bank with no side effects, for the harness and
   // (later) the debugger. The I/O page reads as 0.
@@ -112,6 +151,7 @@ class GSMMU : public Bus816 {
   uint8_t slotromsel; // $C02D
   uint8_t langsel;    // $C02B
   uint8_t inten;      // $C041
+  uint8_t intflag;    // $C046: just INT_VBL and INT_QSEC are kept here
   uint8_t diskreg;    // $C031
   uint8_t vgcint;     // $C023
   uint8_t monochrome; // $C021
@@ -136,6 +176,17 @@ class GSMMU : public Bus816 {
   void shadowWrite(uint8_t physBank, uint16_t a, uint8_t v);
 
   bool cardHasIO(uint8_t n);
+
+  // The timed interrupts, run once per video line
+  void runEvents();
+  void updateIrq();
+  uint8_t readVgcint();
+
+  Cpu816 *cpu;
+  int64_t nextEvent;    // ticks when the next line starts
+  int64_t line;         // lines since power-on
+  int64_t nextSecond;   // ticks when the clock chip's next 1Hz tick is
+  uint8_t vblCount;     // VBLs, for the quarter-second interrupt
 
   uint8_t ioRead(uint8_t reg);
   void ioWrite(uint8_t reg, uint8_t v);
