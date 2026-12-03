@@ -79,6 +79,10 @@ BUTTON0 = $C061         ; Open-Apple
 BOOTBUF = $0800         ; where block 0 lands
 BOOTRUN = $0801         ; and where it is entered
 DISK2   = $C600         ; the floppy controller; HD32::loadROM fills in the slot
+LOC0    = $00           ; the slot scan's pointer to the slot it's trying
+LOC1    = $01
+MSLOT   = $07F8         ; the scan's copy of the slot ($Cn)
+SLOOP   = $FABA         ; the scan's loop: tries the next slot down
 
 rom:
 
@@ -111,7 +115,8 @@ entry:
 ; ---- boot ---------------------------------------------------------------
 ; STATUS drive 1; read its block 0 to $0800; if it is a boot block and
 ; Open-Apple is not held, run it with X = slot*16 as the loader expects.
-; Anything else boots the floppy instead.
+; Anything else goes on to the next slot if the slot scan called us, and
+; boots the floppy otherwise.
 
 boot:
         stz     UNIT            ; drive 1
@@ -125,22 +130,37 @@ boot:
         bra     prodos          ; picks up X on the way to cmdproc
 boot2:                          ; A = result, X = slot*16
         tay
-        bne     nodisk          ; no image, or the read failed
+        bne     fail            ; no image, or the read failed
         inc     CMD             ; $80 status -> $81 read block 0 -> $82 loaded
         lda     CMD
         cmp     #$82
         bcc     cmdproc
         lda     BOOTBUF         ; a ProDOS boot block starts with $01
         cmp     #1
-        bne     nodisk
-        bit     BUTTON0         ; Open-Apple held: the user wants the floppy
-        bmi     nodisk
+        bne     fail
+        bit     BUTTON0         ; Open-Apple held: the user wants another disk
+        bmi     fail
         jmp     BOOTRUN
 
 ; ---- $Cn40: the floppy fallback; HD32::loadROM fills in the slot --------
 
 nodisk:
         jmp     DISK2
+
+; If the slot scan called us, LOC0 is 0 and LOC1 and MSLOT are both $Cn,
+; and we go back to the scan for the next slot down. The IIgs's own slot 5
+; and 6 firmware does the same when it can't boot (FF/C572 and FF/C632),
+; and SLOOP is at $FABA in both the //e and IIgs ROMs. This lets an empty
+; card in slot 7 hand the boot to the IIgs's 3.5" drive in slot 5, and on
+; a //e it gets past an empty slot 6.
+
+fail:
+        lda     LOC0
+        bne     nodisk
+        lda     LOC1
+        cmp     MSLOT
+        bne     nodisk
+        jmp     SLOOP
 
 ; ---- the ProDOS call proper --------------------------------------------
 ; In:  X = slot*16, $42..$47 = the call. Bit 7 of CMD marks the boot path.
