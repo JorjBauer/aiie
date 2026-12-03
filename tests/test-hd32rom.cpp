@@ -200,6 +200,7 @@ static long readWholeFile(const char *path, uint8_t *buf, long max)
 
 #define SLOT_ROM  0xC700
 #define FLOPPY    0xC600
+#define SCAN      0xFABA  // the machine ROM's slot scan loop, SLOOP
 #define BOOTRUN   0x0801
 
 static bool runUntil(uint16_t stopA, uint16_t stopB, int limit)
@@ -267,17 +268,28 @@ static Result smartportCall(uint8_t cmd, uint8_t unit, uint16_t buf, uint32_t bl
   return r;
 }
 
-// Enter $Cn00 as the slot scan does. Returns where it ended up: the boot
-// block's entry, the floppy controller, or wherever it was when the step
-// budget ran out.
-static uint16_t bootFrom(uint16_t stopA, uint16_t stopB)
+// Enter $Cn00, either as the slot scan does (LOC0 = 0, and LOC1 and
+// MSLOT both $Cn) or directly, as PR#n or Cn00G does. Returns where it
+// ended up: the boot block's entry, the floppy controller, the scan's
+// loop, or wherever it was when the step budget ran out.
+static uint16_t bootWith(uint8_t loc0, uint8_t loc1, uint8_t mslot,
+                         uint16_t stopA, uint16_t stopB)
 {
+  mmu->write(0x0000, loc0);
+  mmu->write(0x0001, loc1);
+  mmu->write(0x07F8, mslot);
   cpu.sp = 0xFF;
   cpu.flags = F_I;
   cpu.a = cpu.x = cpu.y = 0xEE;
   cpu.pc = SLOT_ROM;
   runUntil(stopA, stopB, 2000);
   return cpu.pc;
+}
+
+static uint16_t bootFrom(bool fromScan, uint16_t stopA, uint16_t stopB)
+{
+  uint8_t cn = 0xC0 + g_slotHD32;
+  return bootWith(0x00, fromScan ? cn : 0x08, cn, stopA, stopB);
 }
 
 // ---------------------------------------------------------------------
@@ -557,43 +569,70 @@ int main(int argc, char **argv)
 
   // ---- 7. BOOT. With an image: block 0 at $0800, entered at $0801 with
   // X = slot*16, which is how the loader learns its slot. Otherwise the
-  // floppy controller, for each reason it can happen.
+  // next slot down if the slot scan called us, and the floppy controller
+  // if it didn't, for each reason it can happen.
   printf(" boot\n");
   guardBuffer(0x0800);
-  uint16_t pc = bootFrom(BOOTRUN, FLOPPY);
+  uint16_t pc = bootFrom(true, BOOTRUN, SCAN);
   if (pc != BOOTRUN) fail("boot from drive 1", "ended at $%04X, expected $%04X", pc, BOOTRUN);
   else {
     expectBlock("boot from drive 1", 0x0800, 1, 0);
     if (cpu.x != (g_slotHD32 << 4)) fail("boot from drive 1", "X=$%02X at $0801, expected $%02X", cpu.x, g_slotHD32 << 4);
   }
+  pc = bootFrom(false, BOOTRUN, FLOPPY);
+  if (pc != BOOTRUN) fail("PR#7 boot from drive 1", "ended at $%04X, expected $%04X", pc, BOOTRUN);
 
-  mmu->setAppleKey(0, true);
-  pc = bootFrom(BOOTRUN, FLOPPY);
-  if (pc != FLOPPY) fail("boot with Open-Apple held", "ended at $%04X, expected the floppy at $%04X", pc, FLOPPY);
-  mmu->setAppleKey(0, false);
+  // Each way the boot can fail, entered both ways
+  for (int fromScan = 1; fromScan >= 0; fromScan--) {
+    uint16_t want = fromScan ? SCAN : FLOPPY;
+    const char *where = fromScan ? "the scan's loop" : "the floppy";
+    char what[80];
 
+    mmu->setAppleKey(0, true);
+    pc = bootFrom(fromScan, BOOTRUN, want);
+    snprintf(what, sizeof(what), "%s with Open-Apple held", fromScan ? "boot" : "PR#7");
+    if (pc != want) fail(what, "ended at $%04X, expected %s at $%04X", pc, where, want);
+    mmu->setAppleKey(0, false);
+
+    hd->ejectDisk(0);
+    pc = bootFrom(fromScan, BOOTRUN, want);
+    snprintf(what, sizeof(what), "%s with nothing mounted", fromScan ? "boot" : "PR#7");
+    if (pc != want) fail(what, "ended at $%04X, expected %s at $%04X", pc, where, want);
+
+    hd->insertDisk(0, img3Path);
+    pc = bootFrom(fromScan, BOOTRUN, want);
+    snprintf(what, sizeof(what), "%s from a non-boot image", fromScan ? "boot" : "PR#7");
+    if (pc != want) fail(what, "ended at $%04X, expected %s at $%04X", pc, where, want);
+
+    // drive 2 alone does not boot: the boot path is drive 1 only
+    hd->ejectDisk(0);
+    hd->insertDisk(1, img2Path);
+    pc = bootFrom(fromScan, BOOTRUN, want);
+    snprintf(what, sizeof(what), "%s with only drive 2 mounted", fromScan ? "boot" : "PR#7");
+    if (pc != want) fail(what, "ended at $%04X, expected %s at $%04X", pc, where, want);
+
+    hd->insertDisk(0, img1Path);
+  }
+
+  // The scan's LOC1 and MSLOT have to agree, and LOC0 has to be 0, or
+  // it's not the scan
   hd->ejectDisk(0);
-  pc = bootFrom(BOOTRUN, FLOPPY);
-  if (pc != FLOPPY) fail("boot with nothing mounted", "ended at $%04X, expected the floppy at $%04X", pc, FLOPPY);
+  pc = bootWith(0x00, 0xC7, 0xC6, SCAN, FLOPPY);
+  if (pc != FLOPPY) fail("boot with LOC1 and MSLOT different", "ended at $%04X, expected the floppy at $%04X", pc, FLOPPY);
+  pc = bootWith(0x01, 0xC7, 0xC7, SCAN, FLOPPY);
+  if (pc != FLOPPY) fail("boot with LOC0 not 0", "ended at $%04X, expected the floppy at $%04X", pc, FLOPPY);
 
-  hd->insertDisk(0, img3Path);
-  pc = bootFrom(BOOTRUN, FLOPPY);
-  if (pc != FLOPPY) fail("boot from a non-boot image", "ended at $%04X, expected the floppy at $%04X", pc, FLOPPY);
-
-  // drive 2 alone does not boot: the boot path is drive 1 only
-  hd->ejectDisk(0);
-  hd->insertDisk(1, img2Path);
-  pc = bootFrom(BOOTRUN, FLOPPY);
-  if (pc != FLOPPY) fail("boot with only drive 2 mounted", "ended at $%04X, expected the floppy at $%04X", pc, FLOPPY);
-
-  // and with no floppy controller at all, the fallback holds still on its
-  // own JMP instead of running off the end of the ROM
+  // With no floppy controller at all, the scan still goes on to the
+  // next slot, and a direct boot holds still on its own JMP instead of
+  // running off the end of the ROM
   g_slotDiskII = 0;
   installCard();
   expectByte("no floppy: fallback loops", SLOT_ROM + 0x41, 0x40);
   expectByte("no floppy: fallback loops", SLOT_ROM + 0x42, 0xC7);
-  pc = bootFrom(BOOTRUN, 0xFFFF);
-  if (pc != SLOT_ROM + 0x40) fail("boot with nothing mounted and no floppy", "ended at $%04X, expected to hold at $%04X", pc, SLOT_ROM + 0x40);
+  pc = bootFrom(true, BOOTRUN, SCAN);
+  if (pc != SCAN) fail("boot with nothing mounted and no floppy", "ended at $%04X, expected the scan's loop at $%04X", pc, SCAN);
+  pc = bootFrom(false, BOOTRUN, 0xFFFF);
+  if (pc != SLOT_ROM + 0x40) fail("PR#7 with nothing mounted and no floppy", "ended at $%04X, expected to hold at $%04X", pc, SLOT_ROM + 0x40);
   g_slotDiskII = 6;
 
   unlink(img1Path);
