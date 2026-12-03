@@ -29,13 +29,20 @@
 // emulated time it moves the mouse by dx and dy and sets the button
 // (1 is down).
 //
+// The clock chip's battery RAM (the Control Panel settings) is kept in
+// ~/.aiie-gs-bram, or in the file given with -b. We read it at startup
+// and write it back when the emulator quits. If the file is missing
+// or isn't 256 bytes, we start with ROM 3's defaults.
+//
 // FIXME: no sound, and no floppy or 3.5" drives yet.
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <pwd.h>
 #include <set>
+#include <string>
 #include <vector>
 
 #include <SDL.h>
@@ -207,13 +214,46 @@ static bool parseMouseScript(const char *s, std::vector<MouseStep> *steps)
   return true;
 }
 
+// Reads the battery RAM from path, if it's there and the right size
+static void loadBram(const char *path)
+{
+  FILE *f = fopen(path, "rb");
+  if (!f)
+    return;
+  uint8_t b[257];
+  size_t len = fread(b, 1, sizeof(b), f);
+  fclose(f);
+  if (len != 256) {
+    fprintf(stderr, "%s: %lu bytes, not 256; using the default battery RAM\n",
+            path, (unsigned long)len);
+    return;
+  }
+  memcpy(mmu.rtc.bram, b, 256);
+}
+
+// Writes it to a temporary file first, so a failed write doesn't lose
+// the old settings
+static void saveBram(const char *path)
+{
+  std::string tmp = std::string(path) + ".new";
+  FILE *f = fopen(tmp.c_str(), "wb");
+  bool ok = f && fwrite(mmu.rtc.bram, 1, 256, f) == 256;
+  if (f && fclose(f) != 0)
+    ok = false;
+  if (!ok || rename(tmp.c_str(), path) != 0) {
+    fprintf(stderr, "%s: couldn't save the battery RAM\n", path);
+    unlink(tmp.c_str());
+  }
+}
+
 static void usage(const char *me)
 {
   fprintf(stderr,
-          "usage: %s -r rom [-d image] [-x seconds] [-o shot.png] "
-          "[-m script]\n"
+          "usage: %s -r rom [-d image] [-b bram] [-x seconds] [-o shot.png]\n"
+          "       [-m script]\n"
           "  -r  the 256K ROM 3 image\n"
           "  -d  a hard disk image, on the HD32 card in slot 7\n"
+          "  -b  the battery RAM file (default ~/.aiie-gs-bram)\n"
           "  -x  quit after this many emulated seconds\n"
           "  -o  save the screen to this PNG when it quits\n"
           "  -m  mouse script: \"seconds,dx,dy,button;...\"\n",
@@ -226,15 +266,17 @@ int main(int argc, char *argv[])
   const char *romPath = NULL;
   const char *pngPath = NULL;
   const char *diskPath = NULL;
+  std::string bramPath;
   double quitAfter = 0;
   std::vector<MouseStep> mouseScript;
   size_t nextMouseStep = 0;
   int ch;
 
-  while ((ch = getopt(argc, argv, "r:d:x:o:m:")) != -1) {
+  while ((ch = getopt(argc, argv, "r:d:b:x:o:m:")) != -1) {
     switch (ch) {
     case 'r': romPath = optarg; break;
     case 'd': diskPath = optarg; break;
+    case 'b': bramPath = optarg; break;
     case 'x': quitAfter = atof(optarg); break;
     case 'o': pngPath = optarg; break;
     case 'm':
@@ -247,6 +289,11 @@ int main(int argc, char *argv[])
     }
   }
   if (!romPath) usage(argv[0]);
+  if (bramPath.empty()) {
+    struct passwd *pw = getpwuid(getuid());
+    if (pw)
+      bramPath = std::string(pw->pw_dir) + "/.aiie-gs-bram";
+  }
 
   FILE *f = fopen(romPath, "rb");
   if (!f) { perror(romPath); return 2; }
@@ -277,6 +324,8 @@ int main(int argc, char *argv[])
     hd32.insertDisk(0, diskPath);
 
   GSDisplay *video = new GSDisplay(&mmu);   // its frame is 750K
+  if (!bramPath.empty())
+    loadBram(bramPath.c_str());
   cpu.SetBus(&mmu);
   mmu.setCpu(&cpu);
   cpu.Reset();
@@ -331,6 +380,9 @@ int main(int argc, char *argv[])
     if (due > now)
       SDL_Delay((Uint32)((due - now) * 1000));
   }
+
+  if (!bramPath.empty())
+    saveBram(bramPath.c_str());
 
   if (pngPath && !display->savePng(pngPath))
     fprintf(stderr, "%s: couldn't save the screen\n", pngPath);
