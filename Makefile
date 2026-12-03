@@ -59,7 +59,7 @@ TEENSY_SDIMAGE ?= AIIE.HEX
 # board in bootloader mode (you may need to press the button on the Teensy).
 PORT          ?=
 
-.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gstext test-gsvideo test-gskbd test-gsirq
+.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gstext test-gsvideo test-gskbd test-gsirq test-gsrtc
 .PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage
 
 all:
@@ -285,10 +285,10 @@ test-cpu816-selfcheck: tests/test-cpu816
 # The IIgs ROM 3, headless: see tests/test-gsrom.cpp.
 #    make test-gsrom ROM=/path/to/rom3.bin
 # With EXPECT="text" it's a test, passing only if that's on the screen.
-GSROMTEST_SRCS = tests/test-gsrom.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp \
+GSROMTEST_SRCS = tests/test-gsrom.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsrtc.cpp \
                  iigs/gsglobals.cpp cpu816.cpp apple/hd32.cpp nix/nix-filemanager.cpp
 
-tests/test-gsrom: $(GSROMTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h apple/hd32.h apple/hd32-rom.h
+tests/test-gsrom: $(GSROMTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsrtc.h iigs/gsbram.h apple/hd32.h apple/hd32-rom.h
 	g++ -Wall -g -O2 -I . -I apple $(AIIE_CFLAGS) $(GSROMTEST_SRCS) -o tests/test-gsrom
 
 test-gsrom: tests/test-gsrom
@@ -303,49 +303,58 @@ test-gshd: tests/test-gsrom
 	cp "$(DISK)" tests/gshd-disk.img
 	./tests/test-gsrom -q -r "$(ROM)" -d tests/gshd-disk.img -c $(if $(CYCLES),$(CYCLES),8) $(if $(EXPECT),-e "$(EXPECT)") $(ARGS)
 
-GSTEXTTEST_SRCS = tests/test-gstext.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp \
+GSTEXTTEST_SRCS = tests/test-gstext.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsrtc.cpp \
                   cpu816.cpp iigs/gsglobals.cpp
 
-tests/test-gstext: $(GSTEXTTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h apple/textglyph.h apple/font.h
+tests/test-gstext: $(GSTEXTTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsrtc.h iigs/gsbram.h apple/textglyph.h apple/font.h
 	g++ -Wall -g -O2 -I . -I apple $(GSTEXTTEST_SRCS) -o tests/test-gstext
 
 test-gstext: tests/test-gstext
 	./tests/test-gstext
 
-GSVIDEOTEST_SRCS = tests/test-gsvideo.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp \
+GSVIDEOTEST_SRCS = tests/test-gsvideo.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsrtc.cpp \
                    cpu816.cpp iigs/gsglobals.cpp
 
-tests/test-gsvideo: $(GSVIDEOTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h apple/textglyph.h
+tests/test-gsvideo: $(GSVIDEOTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsrtc.h iigs/gsbram.h apple/textglyph.h
 	g++ -Wall -g -O2 -I . -I apple $(GSVIDEOTEST_SRCS) -o tests/test-gsvideo
 
 test-gsvideo: tests/test-gsvideo
 	./tests/test-gsvideo
 
-GSKBDTEST_SRCS =tests/test-gskbd.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp cpu816.cpp \
+GSKBDTEST_SRCS =tests/test-gskbd.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsrtc.cpp cpu816.cpp \
                 iigs/gsglobals.cpp
 
-tests/test-gskbd: $(GSKBDTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h
+tests/test-gskbd: $(GSKBDTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsrtc.h iigs/gsbram.h
 	g++ -Wall -g -O2 -I . -I apple $(GSKBDTEST_SRCS) -o tests/test-gskbd
 
 test-gskbd: tests/test-gskbd
 	./tests/test-gskbd
 
-GSIRQTEST_SRCS = tests/test-gsirq.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp cpu816.cpp \
+GSIRQTEST_SRCS = tests/test-gsirq.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsrtc.cpp cpu816.cpp \
                  iigs/gsglobals.cpp
 
-tests/test-gsirq: $(GSIRQTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h
+tests/test-gsirq: $(GSIRQTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsrtc.h iigs/gsbram.h
 	g++ -Wall -g -O2 -I . -I apple $(GSIRQTEST_SRCS) -o tests/test-gsirq
 
 test-gsirq: tests/test-gsirq
 	./tests/test-gsirq
 
+GSRTCTEST_SRCS = tests/test-gsrtc.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsrtc.cpp cpu816.cpp \
+                 iigs/gsglobals.cpp
+
+tests/test-gsrtc: $(GSRTCTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsrtc.h iigs/gsbram.h
+	g++ -Wall -g -O2 -I . -I apple $(GSRTCTEST_SRCS) -o tests/test-gsrtc
+
+test-gsrtc: tests/test-gsrtc
+	./tests/test-gsrtc
+
 # Haven't settled the rom handling yet, invoke like this - 
 #    ./aiie-gs-sdl -r /path/to/rom3.bin
 GSSDL_SRCS = sdl/aiie-gs.cpp sdl/sdl-display.cpp images.cpp cpu816.cpp \
-             iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsdisplay.cpp \
+             iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsrtc.cpp iigs/gsdisplay.cpp \
              iigs/gsglobals.cpp apple/hd32.cpp nix/nix-filemanager.cpp
 
-aiie-gs-sdl: $(GSSDL_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsdisplay.h apple/textglyph.h apple/hd32.h apple/hd32-rom.h
+aiie-gs-sdl: $(GSSDL_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsrtc.h iigs/gsbram.h iigs/gsdisplay.h apple/textglyph.h apple/hd32.h apple/hd32-rom.h
 	g++ $(CXXFLAGS) -I apple -I sdl $(GSSDL_SRCS) $(LDFLAGS) $(SDLLIBS) -o aiie-gs-sdl
 
 # hd32.rom, mouse.rom and parallel.rom are the card ROMs assembled from

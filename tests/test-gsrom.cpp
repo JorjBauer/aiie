@@ -74,6 +74,14 @@ static const char *irqNames[] = {
 };
 static long irqTaken[sizeof(irqNames) / sizeof(irqNames[0])];
 
+// The clock chip commands GSRTC doesn't handle, and how many times
+static std::map<uint8_t, long> rtcUses;
+
+static void logRTC(uint8_t cmd)
+{
+  rtcUses[cmd]++;
+}
+
 static void logADB(uint8_t cmd, uint8_t len)
 {
   std::map<uint8_t, ADBUse>::iterator it = adbUses.find(cmd);
@@ -129,11 +137,12 @@ static std::vector<std::string> screen()
 static void usage(const char *me)
 {
   fprintf(stderr,
-          "usage: %s -r rom [-d image] [-c millions] [-R] [-D] [-k keys]\n"
-          "       [-a millions] [-e text] [-t n] [-q]\n"
+          "usage: %s -r rom [-d image] [-b bram] [-B bram] [-c millions] [-R] [-D]\n"
+          "       [-k keys] [-a millions] [-e text] [-t n] [-q]\n"
           "  -r  the 256K ROM 3 image\n"
           "  -d  a hard disk image, on the HD32 card in slot 7\n"
-          "  -c  millions of CPU cycles to run (default 30)\n"
+          "  -b  load the 256 bytes of battery RAM from this file first\n"
+          "  -B  save the battery RAM to this file at the end\n"          "  -c  millions of CPU cycles to run (default 30)\n"
           "  -R  then press Control-Reset\n"
           "  -D  then press Control-Command-Escape\n"
           "  -k  then type these keys (\\r is Return)\n"
@@ -149,6 +158,8 @@ int main(int argc, char *argv[])
 {
   const char *romPath = NULL;
   const char *diskPath = NULL;
+  const char *bramIn = NULL;
+  const char *bramOut = NULL;
   const char *expect = NULL;
   long millions = 30;
   long after = 5;
@@ -159,10 +170,12 @@ int main(int argc, char *argv[])
   bool quiet = false;
   int ch;
 
-  while ((ch = getopt(argc, argv, "r:d:c:Rk:Da:e:t:q")) != -1) {
+  while ((ch = getopt(argc, argv, "r:d:b:B:c:Rk:Da:e:t:q")) != -1) {
     switch (ch) {
     case 'r': romPath = optarg; break;
     case 'd': diskPath = optarg; break;
+    case 'b': bramIn = optarg; break;
+    case 'B': bramOut = optarg; break;
     case 'c': millions = atol(optarg); break;
     case 'R': pressReset = true; break;
     case 'k': keys = optarg; break;
@@ -202,6 +215,17 @@ int main(int argc, char *argv[])
 
   mmu.unhandledIO = logIO;
   mmu.adb.unhandledCommand = logADB;
+  mmu.rtc.unhandledCommand = logRTC;
+  if (bramIn) {
+    FILE *bf = fopen(bramIn, "rb");
+    if (!bf || fread(mmu.rtc.bram, 1, 256, bf) != 256) {
+      fprintf(stderr, "%s: can't read 256 bytes\n", bramIn);
+      return 2;
+    }
+    fclose(bf);
+  }
+  uint8_t bramBefore[256];
+  memcpy(bramBefore, mmu.rtc.bram, 256);
   cpu.SetBus(&mmu);
   mmu.setCpu(&cpu);
   cpu.Reset();
@@ -302,6 +326,16 @@ int main(int argc, char *argv[])
              it->second.firstPC >> 16, it->second.firstPC & 0xFFFF,
              it->second.count);
 
+    printf("\nunhandled clock chip commands (command, count):\n");
+    for (std::map<uint8_t, long>::iterator it = rtcUses.begin();
+         it != rtcUses.end(); ++it)
+      printf("  $%02X  x%ld\n", it->first, it->second);
+
+    int changed = 0;
+    for (int i = 0; i < 256; i++)
+      if (mmu.rtc.bram[i] != bramBefore[i]) changed++;
+    printf("\nbattery RAM: %d byte%s changed\n", changed, changed == 1 ? "" : "s");
+
     printf("\nIRQs taken, by the sources holding the line:\n");
     for (size_t b = 0; b < sizeof(irqNames) / sizeof(irqNames[0]); b++)
       if (irqTaken[b])
@@ -327,6 +361,15 @@ int main(int argc, char *argv[])
            mmu.text ? "TEXT" : "GRAPHICS", mmu.col80 ? " 80COL" : "",
            mmu.mixed ? " MIXED" : "", mmu.hires ? " HIRES" : "",
            mmu.newvideo, mmu.shadow, mmu.cyareg, mmu.slotromsel);
+  }
+
+  if (bramOut) {
+    FILE *bf = fopen(bramOut, "wb");
+    if (!bf || fwrite(mmu.rtc.bram, 1, 256, bf) != 256) {
+      fprintf(stderr, "%s: can't write the battery RAM\n", bramOut);
+      return 2;
+    }
+    fclose(bf);
   }
 
   std::vector<std::string> rows = screen();

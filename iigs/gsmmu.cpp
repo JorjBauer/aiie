@@ -60,8 +60,6 @@ void GSMMU::Reset()
   newvideo = 0;
   textcol = 0xF0;
   border = 0;
-  clockctl = 0;
-  clockdata = 0;
   slotromsel = 0;
   langsel = 0;
   inten = 0;
@@ -76,6 +74,7 @@ void GSMMU::Reset()
   memset(docRegs, 0, sizeof(docRegs));
 
   adb.Reset();
+  rtc.Reset();
   iwm.Reset();
   for (uint8_t n = 1; n < 8; n++)
     if (cards[n]) cards[n]->busReset();
@@ -457,8 +456,8 @@ uint8_t GSMMU::ioRead(uint8_t reg)
   }
   case 0x30: return 0;   // the speaker: FIXME, no sound yet
   case 0x31: return diskreg;
-  case 0x33: return clockdata;
-  case 0x34: return clockctl | border;
+  case 0x33: return rtc.readData();
+  case 0x34: return rtc.readControl() | border;
   case 0x35: return shadow;
   case 0x36: return cyareg;
   case 0x3C: return soundctl;   // bit 7 (DOC busy) is never set
@@ -545,13 +544,10 @@ void GSMMU::ioWrite(uint8_t reg, uint8_t v)
     // A 0 clears that status bit; a 1 changes nothing (p. 61)
     vgcint &= ~(~v & (VGC_SECOND | VGC_SCAN));
     return;
-  case 0x33: clockdata = v; return;
+  case 0x33: rtc.writeData(v); return;
   case 0x34:
-    // Bit 7 starts a clock chip transfer and stays set until it's complete.
-    // We don't have the chip yet, so every transfer is done at once.
-    // FIXME: the clock and its battery RAM
     border = v & 0x0F;
-    clockctl = v & 0x70;
+    rtc.writeControl(v);
     return;
   case 0x35: shadow = v; return;
   case 0x36: cyareg = v; return;

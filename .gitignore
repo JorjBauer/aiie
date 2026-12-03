@@ -30,3 +30,4 @@ tests/test-gsvideo
 tests/test-gsirq
 tests/gshd-disk.img
 aiie-gs-sdl
+tests/test-gsrtc

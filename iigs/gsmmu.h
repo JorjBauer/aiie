@@ -7,6 +7,7 @@
 #include "mmu.h"
 #include "adb.h"
 #include "iwm.h"
+#include "gsrtc.h"
 
 // The IIgs memory map: fast RAM in banks $00 to $0F (ROM 3 has 1MB on
 // the board), the Mega II's slow RAM in $E0 and $E1, and the ROM in
@@ -21,8 +22,7 @@
 // FIXME: minimal implementation; slot cards get just their I/O and
 // $Cn00 ROM page (no $C800 space) and can't interrupt, no disk drives
 // on the IWM, and no SCC. The ADB microcontroller answers only what the
-// ROM requires, plus the keyboard and mouse. The clock chip just
-// returns 0, though its one-second interrupt works.
+// ROM requires, plus the keyboard and mouse.
 
 // SHADOW ($C035): a set bit turns that shadowing off
 #define SHAD_TXTPG1   0x01   // text page 1, banks $00 and $01
@@ -123,6 +123,7 @@ class GSMMU : public Bus816 {
 
   ADB adb;            // the keyboard, and $C026 and $C027
   IWM iwm;            // $C0E0-$C0EF
+  GSRTC rtc;          // the clock chip, $C033 and $C034
 
  public:
   // Memory
@@ -146,8 +147,6 @@ class GSMMU : public Bus816 {
   uint8_t newvideo;   // $C029
   uint8_t textcol;    // $C022
   uint8_t border;     // $C034, low nibble
-  uint8_t clockctl;   // $C034, high nibble
-  uint8_t clockdata;  // $C033
   uint8_t slotromsel; // $C02D
   uint8_t langsel;    // $C02B
   uint8_t inten;      // $C041
