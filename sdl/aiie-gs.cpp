@@ -27,7 +27,7 @@
 // -m scripts the mouse, for testing without anyone at the window: a
 // list of "seconds,dx,dy,button" separated by semicolons. At each
 // emulated time it moves the mouse by dx and dy and sets the button
-// (1 is down).
+// (1 is down). The host's mouse is ignored while a script is given.
 //
 // The clock chip's battery RAM (the Control Panel settings) is kept in
 // ~/.aiie-gs-bram, or in the file given with -b. We read it at startup
@@ -358,9 +358,12 @@ int main(int argc, char *argv[])
         running = false;
       else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP)
         handleKey(e.key);
-      else if (e.type == SDL_MOUSEMOTION)
+      // With a mouse script, the host's mouse would move the pointer
+      // out from under it (the window gets motion even in the background)
+      else if (e.type == SDL_MOUSEMOTION && mouseScript.empty())
         mouseMotion(e.motion.xrel, e.motion.yrel);
-      else if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP)
+      else if ((e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) &&
+               mouseScript.empty())
         mmu.adb.mouseButton(e.type == SDL_MOUSEBUTTONDOWN);
     }
 
