@@ -2,6 +2,8 @@
 #include <string.h>
 
 #include "gsmmu.h"
+#include "globals.h"
+#include "physicalspeaker.h"
 #include "apple/slot.h"
 
 // bank selector offsets
@@ -25,6 +27,11 @@ GSMMU::GSMMU()
   nextSecond = 14318180;
   vblCount = 0;
   iwm.clock = &ticks;
+  for (int i = 0; i < 4; i++) {
+    paddle[i] = NO_PADDLE;
+    button[i] = false;
+  }
+  paddleStart = 0;
   Reset();
 }
 
@@ -477,7 +484,9 @@ uint8_t GSMMU::ioRead(uint8_t reg)
     int h = megaCycles() % 65;
     return ((vertCount() & 1) ? 0x80 : 0) | (h ? 0x3F + h : 0);
   }
-  case 0x30: return 0;   // the speaker: FIXME, no sound yet
+  case 0x30:
+    if (g_speaker) g_speaker->toggle(megaCycles());
+    return 0;
   case 0x31: return diskreg;
   case 0x33: return rtc.readData();
   case 0x34: return rtc.readControl() | border;
@@ -496,14 +505,19 @@ uint8_t GSMMU::ioRead(uint8_t reg)
   case 0x47:
     intflag &= ~(INT_VBL | INT_QSEC);
     return 0;
-  // The Command and Option keys are the //e's Open Apple and Closed
-  // Apple keys (Hardware Reference glossary, pp. 283 and 291), which
-  // also present as buttons 0 and 1
-  case 0x61: return BIT7(adb.readModifiers() & ADBMOD_COMMAND);
-  case 0x62: return BIT7(adb.readModifiers() & ADBMOD_OPTION);
-  case 0x60: case 0x63:                         // buttons, none down
-  case 0x64: case 0x65: case 0x66: case 0x67:   // paddles, timed out
+  // The switch inputs, Table 7-15 (p. 168): $C060 is switch 3 (which
+  // is new to the IIgs) and $C061-$C063 are switches 0-2. The Command
+  // and Option keys are the //e's Open Apple and Closed Apple keys
+  // (Hardware Reference glossary, pp. 283 and 291), which also work
+  // as switches 0 and 1.
+  case 0x60: return BIT7(button[3]);
+  case 0x61: return BIT7(button[0] || (adb.readModifiers() & ADBMOD_COMMAND));
+  case 0x62: return BIT7(button[1] || (adb.readModifiers() & ADBMOD_OPTION));
+  case 0x63: return BIT7(button[2]);
+  case 0x64: case 0x65: case 0x66: case 0x67:
+    return BIT7(paddleTiming(reg - 0x64));
   case 0x70:
+    paddleStart = ticks;
     return 0;
   case 0x68: return stateReg();
   }
@@ -562,7 +576,9 @@ void GSMMU::ioWrite(uint8_t reg, uint8_t v)
   case 0x29: newvideo = v; return;
   case 0x2B: langsel = v; return;
   case 0x2D: slotromsel = v & 0xF6; return;
-  case 0x30: return;   // the speaker
+  case 0x30:
+    if (g_speaker) g_speaker->toggle(megaCycles());
+    return;
   case 0x31:
     diskreg = v;
     iwm.setDiskReg(v);
@@ -610,10 +626,24 @@ void GSMMU::ioWrite(uint8_t reg, uint8_t v)
     intcxrom = v & 0x01;
     return;
   }
-  case 0x70: return;   // paddle trigger
+  case 0x70: paddleStart = ticks; return;
   }
 
   if (unhandledIO) unhandledIO(reg, true, v);
+}
+
+// A paddle's timer is still running. $C070 starts all four, and each
+// one runs for some period up to about 3ms (p. 167).
+//
+// The time is in slow cycles to match ROM 3's PREAD (FF/9C0B), which
+// runs at 1MHz: its first $C064,X read is 10 cycles after the $C070,
+// and then one every 11. So a paddle at n runs for 11n + 5 cycles, which
+// puts the end halfway between two of PREAD's reads and it counts n.
+bool GSMMU::paddleTiming(uint8_t n)
+{
+  if (paddle[n] == NO_PADDLE)
+    return true;
+  return ticks - paddleStart < (11 * paddle[n] + 5) * 14;
 }
 
 // STATEREG ($C068): the //e state the IIgs firmware saves and restores.

@@ -117,9 +117,20 @@ class GSMMU : public Bus816 {
   // FIXME: a slow cycle should also wait to line up with the Mega II's
   // clock, and fast RAM needs its refresh cycles. Neither is here yet.
   int64_t ticks;
+  int64_t megaCycles() { return ticks / 14; }
+
+  // The tick $C070 last reset the paddle timers at
+  int64_t paddleStart;
 
   // The address of the last opcode fetch, i.e. the instruction running
   uint32_t lastOpcode;
+
+  // The game I/O port (Hardware Reference pp. 165-168). A paddle is
+  // 0-255 (or NO_PADDLE with nothing connected) and buttons are
+  // switches 0-3. Does not reset on system reset.
+  static const int16_t NO_PADDLE = -1;
+  int16_t paddle[4];
+  bool button[4];
 
   ADB adb;            // the keyboard, and $C026 and $C027
   IWM iwm;            // $C0E0-$C0EF
@@ -191,13 +202,13 @@ class GSMMU : public Bus816 {
   uint8_t vblCount;     // VBLs, for the quarter-second interrupt
 
   uint8_t ioRead(uint8_t reg);
+  bool paddleTiming(uint8_t n);
   void ioWrite(uint8_t reg, uint8_t v);
   void lcSwitch(uint8_t reg, bool isWrite);
   uint8_t stateReg();
   uint8_t soundRead();
   void soundWrite(uint8_t v);
 
-  int64_t megaCycles() { return ticks / 14; }
   uint16_t vertCount();
   bool inVBL();
 };

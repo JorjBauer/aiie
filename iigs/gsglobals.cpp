@@ -15,3 +15,6 @@ VMui *g_ui = NULL;
 // That's the IIgs's own port 6 here.
 uint8_t g_slotDiskII = 6;
 uint8_t g_slotHD32 = 7;
+
+PhysicalSpeaker *g_speaker = NULL;
+int8_t g_volume = 7;

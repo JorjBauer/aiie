@@ -147,7 +147,7 @@ static void usage(const char *me)
 {
   fprintf(stderr,
           "usage: %s -r rom [-d image] [-3 image] [-5 image] [-b bram] [-B bram] [-c millions] [-R] [-D]\n"
-          "       [-k keys] [-a millions] [-e text] [-t n] [-q]\n"
+          "       [-j paddles] [-J buttons] [-k keys] [-a millions] [-e text] [-t n] [-q]\n"
           "  -r  the 256K ROM 3 image\n"
           "  -d  a hard disk image, on the HD32 card in slot 7\n"
           "  -3  an 800K or 400K disk image, in the first 3.5\" drive\n"
@@ -155,6 +155,8 @@ static void usage(const char *me)
           "  -b  load the 256 bytes of battery RAM from this file first\n"
           "  -B  save the battery RAM to this file at the end\n"
           "  -c  millions of CPU cycles to run (default 30)\n"
+          "  -j  the paddles: up to four paddle settings (0-255), with commas\n"
+          "  -J  switches 0-3 that are down, as a mask (1 is switch 0)\n"
           "  -R  then press Control-Reset\n"
           "  -D  then press Control-Command-Escape\n"
           "  -k  then type these keys (\\r is Return)\n"
@@ -184,7 +186,7 @@ int main(int argc, char *argv[])
   bool quiet = false;
   int ch;
 
-  while ((ch = getopt(argc, argv, "r:d:3:5:b:B:c:Rk:Da:e:t:q")) != -1) {
+  while ((ch = getopt(argc, argv, "r:d:3:5:b:B:c:j:J:Rk:Da:e:t:q")) != -1) {
     switch (ch) {
     case 'r': romPath = optarg; break;
     case 'd': diskPath = optarg; break;
@@ -193,6 +195,17 @@ int main(int argc, char *argv[])
     case 'b': bramIn = optarg; break;
     case 'B': bramOut = optarg; break;
     case 'c': millions = atol(optarg); break;
+    case 'j': {
+      int p[4];
+      int n = sscanf(optarg, "%d,%d,%d,%d", &p[0], &p[1], &p[2], &p[3]);
+      for (int i = 0; i < n; i++)
+        mmu.paddle[i] = (p[i] < 0) ? GSMMU::NO_PADDLE : (p[i] > 255 ? 255 : p[i]);
+      break;
+    }
+    case 'J':
+      for (int i = 0; i < 4; i++)
+        mmu.button[i] = atoi(optarg) & (1 << i);
+      break;
     case 'R': pressReset = true; break;
     case 'k': keys = optarg; break;
     case 'D': deskManager = true; break;

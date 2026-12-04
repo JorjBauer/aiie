@@ -382,9 +382,10 @@ test-iwm: tests/test-iwm
 #    ./aiie-gs-sdl -r /path/to/rom3.bin
 GSSDL_SRCS = sdl/aiie-gs.cpp sdl/sdl-display.cpp images.cpp cpu816.cpp \
              iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/gsdisplay.cpp \
-             iigs/gsglobals.cpp apple/hd32.cpp nix/nix-filemanager.cpp
+             iigs/gsglobals.cpp apple/hd32.cpp nix/nix-filemanager.cpp \
+             sdl/sdl-gs-speaker.cpp wsola-speaker.cpp
 
-aiie-gs-sdl: $(GSSDL_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/gsbram.h iigs/gsdisplay.h apple/textglyph.h apple/hd32.h apple/hd32-rom.h
+aiie-gs-sdl: $(GSSDL_SRCS) sdl/sdl-gs-speaker.h wsola-speaker.h cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/gsbram.h iigs/gsdisplay.h apple/textglyph.h apple/hd32.h apple/hd32-rom.h
 	g++ $(CXXFLAGS) -I apple -I sdl $(GSSDL_SRCS) $(LDFLAGS) $(SDLLIBS) -o aiie-gs-sdl
 
 # hd32.rom, mouse.rom and parallel.rom are the card ROMs assembled from

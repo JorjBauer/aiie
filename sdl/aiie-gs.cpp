@@ -39,12 +39,22 @@
 // emulated time it moves the mouse by dx and dy and sets the button
 // (1 is down). The host's mouse is ignored while a script is given.
 //
+// A game controller works as a joystick - its left stick as paddles
+// 0 and 1, right stick as paddles 2 and 3, and A/B/X/Y as switches
+// 0 through 3. The d-pad is the left stick, digitally on or off.
+// Uses the first controller it finds. (Command and option still
+// work as switches 0 and 1 as on a real keyboard, and as in the //e
+// version.)
+//
 // The clock chip's battery RAM (the Control Panel settings) is kept in
 // ~/.aiie-gs-bram, or in the file given with -b. We read it at startup
 // and write it back when the emulator quits. If the file is missing
 // or isn't 256 bytes, we start with ROM 3's defaults.
 //
-// FIXME: no sound, and no way to change disks while it's running.
+// The speaker plays through SDL audio.
+//
+// FIXME: no Ensoniq sound yet, and no way to change disks while it's
+// running.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,6 +76,7 @@
 #include "iigs/gsdisplay.h"
 #include "nix/nix-filemanager.h"
 #include "apple/hd32.h"
+#include "sdl-gs-speaker.h"
 
 // What SDLDisplay reads from aiie-sdl's globals. RA8875 (800x480) is
 // aiie-sdl's default window
@@ -86,6 +97,93 @@ void PhysicalDisplay::drawString(uint8_t, uint16_t, uint16_t, const char *) {}
 
 static GSMMU mmu;
 static Cpu816 cpu;
+
+static SDL_GameController *pad = NULL;
+static SDL_JoystickID padId = -1;
+
+// A stick's axis, from -32768..32767 to a paddle's 0..255
+static int16_t padAxis(SDL_GameControllerAxis a)
+{
+  int v = SDL_GameControllerGetAxis(pad, a);
+  return (int16_t)((v + 32768) * 255 / 65535);
+}
+
+// The controller's state into the game I/O port. SDL sends an event
+// only when something changes, so this reads all of it each time.
+static void readPad()
+{
+  if (!pad) {
+    for (int i = 0; i < 4; i++) {
+      mmu.paddle[i] = GSMMU::NO_PADDLE;
+      mmu.button[i] = false;
+    }
+    return;
+  }
+  mmu.paddle[0] = padAxis(SDL_CONTROLLER_AXIS_LEFTX);
+  mmu.paddle[1] = padAxis(SDL_CONTROLLER_AXIS_LEFTY);
+  mmu.paddle[2] = padAxis(SDL_CONTROLLER_AXIS_RIGHTX);
+  mmu.paddle[3] = padAxis(SDL_CONTROLLER_AXIS_RIGHTY);
+  if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT))
+    mmu.paddle[0] = 0;
+  if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT))
+    mmu.paddle[0] = 255;
+  if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_UP))
+    mmu.paddle[1] = 0;
+  if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN))
+    mmu.paddle[1] = 255;
+
+  static const SDL_GameControllerButton switches[4] = {
+    SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B,
+    SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y
+  };
+  for (int i = 0; i < 4; i++)
+    mmu.button[i] = SDL_GameControllerGetButton(pad, switches[i]);
+}
+
+// Use the controller at this joystick index
+static void openPad(int index)
+{
+  if (pad || !SDL_IsGameController(index))
+    return;
+  pad = SDL_GameControllerOpen(index);
+  if (!pad)
+    return;
+  padId = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad));
+  const char *name = SDL_GameControllerName(pad);
+  fprintf(stderr, "game controller: %s\n", name ? name : "(no name)");
+  readPad();
+}
+
+// SDL sends an "added" event for each controller that's already plugged
+// in when it starts, so this is how we find the first one
+static void padEvent(const SDL_Event &e)
+{
+  switch (e.type) {
+  case SDL_CONTROLLERDEVICEADDED:
+    openPad(e.cdevice.which);
+    break;
+  case SDL_CONTROLLERDEVICEREMOVED:
+    if (pad && e.cdevice.which == padId) {
+      SDL_GameControllerClose(pad);
+      pad = NULL;
+      fprintf(stderr, "game controller disconnected\n");
+      padId = -1;
+      readPad();
+      for (int i = 0; i < SDL_NumJoysticks() && !pad; i++)
+        openPad(i);
+    }
+    break;
+  case SDL_CONTROLLERAXISMOTION:
+    if (pad && e.caxis.which == padId)
+      readPad();
+    break;
+  case SDL_CONTROLLERBUTTONDOWN:
+  case SDL_CONTROLLERBUTTONUP:
+    if (pad && e.cbutton.which == padId)
+      readPad();
+    break;
+  }
+}
 
 // Shifted digits and punctuation on a US keyboard
 static uint8_t shifted(uint8_t c)
@@ -322,7 +420,16 @@ int main(int argc, char *argv[])
     return 2;
   }
 
-  if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+#ifdef __APPLE__
+  // On macOS, SDL's own driver for a PS4 controller over Bluetooth
+  // (HIDAPI) gets input only the first time a program opens it after
+  // it's paired. Once that program quits, nothing reads it until it's
+  // paired again. The system's game controller framework doesn't have
+  // that problem, so we use it. (SDL_JOYSTICK_HIDAPI=1 in the
+  // environment still turns HIDAPI back on.)
+  SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+#endif
+  if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
     fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
@@ -339,6 +446,8 @@ int main(int argc, char *argv[])
   SDL_SetWindowTitle(display->getWindow(), "Aiie! IIgs");
   display->clrScr(c_black);
   SDL_StopTextInput();   // we read keys, not text
+  g_speaker = new SDLGSSpeaker();
+  g_speaker->begin();
 
   g_filemanager = new NixFileManager();
   GSSlotBus slotBus(&mmu);
@@ -377,6 +486,7 @@ int main(int argc, char *argv[])
     video->draw();
     display->cacheFrame(&video->frame[0][0], GS_FRAME_W, GS_FRAME_H);
     display->blit();
+    g_speaker->maintainSpeaker(mmu.megaCycles(), 0);
     frames++;
 
     SDL_Event e;
@@ -392,6 +502,8 @@ int main(int argc, char *argv[])
       else if ((e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) &&
                mouseScript.empty())
         mmu.adb.mouseButton(e.type == SDL_MOUSEBUTTONDOWN);
+      else
+        padEvent(e);
     }
 
     while (nextMouseStep < mouseScript.size() &&
