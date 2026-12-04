@@ -24,6 +24,7 @@ GSMMU::GSMMU()
   nextEvent = 65 * 14;
   nextSecond = 14318180;
   vblCount = 0;
+  iwm.clock = &ticks;
   Reset();
 }
 
@@ -57,6 +58,7 @@ void GSMMU::Reset()
 
   shadow = 0;
   cyareg = CYA_FAST;
+  motorsOn = 0;
   newvideo = 0;
   textcol = 0xF0;
   border = 0;
@@ -76,6 +78,7 @@ void GSMMU::Reset()
   adb.Reset();
   rtc.Reset();
   iwm.Reset();
+  iwm.setDiskReg(diskreg);
   for (uint8_t n = 1; n < 8; n++)
     if (cards[n]) cards[n]->busReset();
   updateIrq();
@@ -126,14 +129,21 @@ uint8_t GSMMU::peek(uint32_t addr)
 // ---- timing ----------------------------------------------------------------
 
 // The CPU slows to the Mega II's 1MHz for slow RAM, for the I/O page,
-// and for everything when CYAREG's speed bit is off
+// for everything when CYAREG's speed bit is off, and while a Disk II's
+// motor is on in a slot whose motor detector is on (CYAREG bits 0-3)
 bool GSMMU::slowAccess(uint8_t bank, uint16_t a)
 {
-  if (!(cyareg & CYA_FAST)) return true;
+  if (slowSystem()) return true;
   if (bank == 0xE0 || bank == 0xE1) return true;
   if (bank <= 0x01 && !(shadow & SHAD_IOLC) && a >= 0xC000 && a < 0xC100)
     return true;
   return false;
+}
+
+// The whole machine is at 1MHz, internal cycles and all
+bool GSMMU::slowSystem()
+{
+  return !(cyareg & CYA_FAST) || (cyareg & motorsOn & 0x0F);
 }
 
 void GSMMU::tick(bool slow)
@@ -182,6 +192,7 @@ void GSMMU::runEvents()
       if (!(vblCount & 15) && (inten & INT_QSEC))
         intflag |= INT_QSEC;
       adb.vbl();
+      iwm.maintenance();
     }
   }
 
@@ -309,7 +320,7 @@ uint8_t GSMMU::read(uint32_t addr, uint8_t kind)
 
   // An internal cycle: nothing answers it, so it can't touch a switch
   if (!(kind & (B816_VDA | B816_VPA | B816_VPB))) {
-    tick(false);
+    tick(slowSystem());
     return 0xFF;
   }
   if ((kind & B816_OPCODE) == B816_OPCODE)
@@ -362,7 +373,7 @@ void GSMMU::write(uint32_t addr, uint8_t val, uint8_t kind)
   // with VDA low. We let it go by, as with any cycle without VDA.
   // FIXME: check on a real IIgs whether INC $C030 clicks twice
   if (!(kind & B816_VDA)) {
-    tick(false);
+    tick(slowSystem());
     return;
   }
 
@@ -393,8 +404,20 @@ void GSMMU::write(uint32_t addr, uint8_t val, uint8_t kind)
 
 #define BIT7(x) ((x) ? 0x80 : 0x00)
 
+// The Disk II motor-on detectors (Table 2-2, p. 23): $C0n9 for slots
+// 4-7 turns the slot's on, and $C0n8 turns it off. Slot 6 is the IWM.
+void GSMMU::motorDetect(uint8_t reg)
+{
+  if (reg < 0xC0 || (reg & 0x0E) != 0x08)
+    return;
+  uint8_t bit = 1 << ((reg >> 4) - 0x0C);
+  if (reg & 1) motorsOn |= bit;
+  else motorsOn &= ~bit;
+}
+
 uint8_t GSMMU::ioRead(uint8_t reg)
 {
+  motorDetect(reg);
   // The //e's status reads put the keyboard latch in the low 7 bits
   uint8_t key = adb.keyCode();
 
@@ -491,6 +514,7 @@ uint8_t GSMMU::ioRead(uint8_t reg)
 
 void GSMMU::ioWrite(uint8_t reg, uint8_t v)
 {
+  motorDetect(reg);
   if (reg >= 0x90 && cardHasIO((reg >> 4) - 8)) {
     Slot *c = cards[(reg >> 4) - 8];
     if (c) c->writeSwitches(reg & 0x0F, v);
@@ -539,7 +563,10 @@ void GSMMU::ioWrite(uint8_t reg, uint8_t v)
   case 0x2B: langsel = v; return;
   case 0x2D: slotromsel = v & 0xF6; return;
   case 0x30: return;   // the speaker
-  case 0x31: diskreg = v; return;
+  case 0x31:
+    diskreg = v;
+    iwm.setDiskReg(v);
+    return;
   case 0x32:
     // A 0 clears that status bit; a 1 changes nothing (p. 61)
     vgcint &= ~(~v & (VGC_SECOND | VGC_SCAN));

@@ -20,9 +20,9 @@
 // handle yet goes to unhandledIO, so the harness can report it.
 //
 // FIXME: minimal implementation; slot cards get just their I/O and
-// $Cn00 ROM page (no $C800 space) and can't interrupt, no disk drives
-// on the IWM, and no SCC. The ADB microcontroller answers only what the
-// ROM requires, plus the keyboard and mouse.
+// $Cn00 ROM page (no $C800 space) and can't interrupt, and there's no
+// SCC. The ADB microcontroller answers only
+// what the ROM requires, plus the keyboard and mouse.
 
 // SHADOW ($C035): a set bit turns that shadowing off
 #define SHAD_TXTPG1   0x01   // text page 1, banks $00 and $01
@@ -144,6 +144,7 @@ class GSMMU : public Bus816 {
   // The IIgs's own registers
   uint8_t shadow;     // $C035
   uint8_t cyareg;     // $C036
+  uint8_t motorsOn;   // the Disk II motor-on addresses seen, slots 4-7 in bits 0-3
   uint8_t newvideo;   // $C029
   uint8_t textcol;    // $C022
   uint8_t border;     // $C034, low nibble
@@ -168,6 +169,8 @@ class GSMMU : public Bus816 {
 
  protected:
   bool slowAccess(uint8_t bank, uint16_t a);
+  bool slowSystem();
+  void motorDetect(uint8_t reg);
   void tick(bool slow);
 
   uint8_t *ramFor(uint8_t bank, uint16_t a, bool isWrite);

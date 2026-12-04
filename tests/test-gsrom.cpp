@@ -77,6 +77,15 @@ static long irqTaken[sizeof(irqNames) / sizeof(irqNames[0])];
 // The clock chip commands GSRTC doesn't handle, and how many times
 static std::map<uint8_t, long> rtcUses;
 
+// The 3.5" drive registers Disk35 doesn't handle: the address, plus
+// 0x10 for a strobe
+static std::map<uint8_t, long> driveUses;
+
+static void logDrive(bool isStrobe, uint8_t addr)
+{
+  driveUses[addr | (isStrobe ? 0x10 : 0)]++;
+}
+
 static void logRTC(uint8_t cmd)
 {
   rtcUses[cmd]++;
@@ -137,12 +146,15 @@ static std::vector<std::string> screen()
 static void usage(const char *me)
 {
   fprintf(stderr,
-          "usage: %s -r rom [-d image] [-b bram] [-B bram] [-c millions] [-R] [-D]\n"
+          "usage: %s -r rom [-d image] [-3 image] [-5 image] [-b bram] [-B bram] [-c millions] [-R] [-D]\n"
           "       [-k keys] [-a millions] [-e text] [-t n] [-q]\n"
           "  -r  the 256K ROM 3 image\n"
           "  -d  a hard disk image, on the HD32 card in slot 7\n"
+          "  -3  an 800K or 400K disk image, in the first 3.5\" drive\n"
+          "  -5  a 5.25\" disk image (.woz, .dsk, .do, .po, or .nib), in the first 5.25\" drive\n"
           "  -b  load the 256 bytes of battery RAM from this file first\n"
-          "  -B  save the battery RAM to this file at the end\n"          "  -c  millions of CPU cycles to run (default 30)\n"
+          "  -B  save the battery RAM to this file at the end\n"
+          "  -c  millions of CPU cycles to run (default 30)\n"
           "  -R  then press Control-Reset\n"
           "  -D  then press Control-Command-Escape\n"
           "  -k  then type these keys (\\r is Return)\n"
@@ -158,6 +170,8 @@ int main(int argc, char *argv[])
 {
   const char *romPath = NULL;
   const char *diskPath = NULL;
+  const char *disk35Path = NULL;
+  const char *disk525Path = NULL;
   const char *bramIn = NULL;
   const char *bramOut = NULL;
   const char *expect = NULL;
@@ -170,10 +184,12 @@ int main(int argc, char *argv[])
   bool quiet = false;
   int ch;
 
-  while ((ch = getopt(argc, argv, "r:d:b:B:c:Rk:Da:e:t:q")) != -1) {
+  while ((ch = getopt(argc, argv, "r:d:3:5:b:B:c:Rk:Da:e:t:q")) != -1) {
     switch (ch) {
     case 'r': romPath = optarg; break;
     case 'd': diskPath = optarg; break;
+    case '3': disk35Path = optarg; break;
+    case '5': disk525Path = optarg; break;
     case 'b': bramIn = optarg; break;
     case 'B': bramOut = optarg; break;
     case 'c': millions = atol(optarg); break;
@@ -208,6 +224,8 @@ int main(int argc, char *argv[])
   g_filemanager = new NixFileManager();
   GSSlotBus slotBus(&mmu);
   HD32 hd32(&slotBus);
+  // With no disk in it, the card's ROM hands the boot back to the ROM's
+  // slot scan, which goes on to the slots below it
   hd32.setEnabled(1);
   mmu.insertCard(7, &hd32);
   if (diskPath)
@@ -216,6 +234,15 @@ int main(int argc, char *argv[])
   mmu.unhandledIO = logIO;
   mmu.adb.unhandledCommand = logADB;
   mmu.rtc.unhandledCommand = logRTC;
+  mmu.iwm.drive35[0].unhandled = logDrive;
+  if (disk35Path && !mmu.iwm.drive35[0].insert(disk35Path)) {
+    fprintf(stderr, "%s: not a 400K or 800K block image\n", disk35Path);
+    return 2;
+  }
+  if (disk525Path && !mmu.iwm.drive525[0].insert(disk525Path)) {
+    fprintf(stderr, "%s: not a 5.25\" disk image\n", disk525Path);
+    return 2;
+  }
   if (bramIn) {
     FILE *bf = fopen(bramIn, "rb");
     if (!bf || fread(mmu.rtc.bram, 1, 256, bf) != 256) {
@@ -331,6 +358,12 @@ int main(int argc, char *argv[])
          it != rtcUses.end(); ++it)
       printf("  $%02X  x%ld\n", it->first, it->second);
 
+    printf("\nunhandled 3.5\" drive registers (CA2 CA1 CA0 SEL, count):\n");
+    for (std::map<uint8_t, long>::iterator it = driveUses.begin();
+         it != driveUses.end(); ++it)
+      printf("  %s %X  x%ld\n", (it->first & 0x10) ? "strobe" : "sense ",
+             it->first & 0x0F, it->second);
+
     int changed = 0;
     for (int i = 0; i < 256; i++)
       if (mmu.rtc.bram[i] != bramBefore[i]) changed++;
@@ -361,6 +394,23 @@ int main(int argc, char *argv[])
            mmu.text ? "TEXT" : "GRAPHICS", mmu.col80 ? " 80COL" : "",
            mmu.mixed ? " MIXED" : "", mmu.hires ? " HIRES" : "",
            mmu.newvideo, mmu.shadow, mmu.cyareg, mmu.slotromsel);
+  }
+
+  // Write back what the disks changed
+  Disk525 &d525 = mmu.iwm.drive525[0];
+  if (d525.hasDisk()) {
+    if (!d525.flush())
+      printf("couldn't write the 5.25\" disk image\n");
+    if (!quiet)
+      printf("5.25\" drive: track %d.%02d\n", d525.quarterTrack / 4, (d525.quarterTrack % 4) * 25);
+  }
+  Disk35 &d35 = mmu.iwm.drive35[0];
+  if (d35.hasDisk()) {
+    if (!d35.flush())
+      printf("couldn't write the 3.5\" disk image\n");
+    if (!quiet)
+      printf("3.5\" drive: cylinder %d, %d sector%s that didn't decode\n",
+             d35.cylinder, d35.badSectors, d35.badSectors == 1 ? "" : "s");
   }
 
   if (bramOut) {

@@ -10,11 +10,21 @@
 // figured out what to do about the rom yet so give it a path to a ROM 3
 // image (see tests/test-gsrom.cpp where I built it from two chip dumps).
 //
-//   ./aiie-gs-sdl -r rom3.bin [-d disk.po]
+//   ./aiie-gs-sdl -r rom3.bin [-d disk.po] [-3 disk.po]
 //
 // With -d, the image goes in aiie's HD32 hard-disk card in slot 7 (ROM
 // 3 sets slot 7 to "Your Card" by default), so the ROM's slot scan
-// boots from it.
+// boots from it. Without -d, the card is there with no disk in it, and
+// the scan continues down the slots.
+//
+// With -3, an 800K (or 400K) image goes in the first 3.5" drive, which
+// the ROM boots from in slot 5 when there's no disk in slot 7. Changes
+// to the disk are written back to the image when the emulator quits.
+//
+// With -5, a 5.25" image (.woz, .dsk, .do, .po, or .nib) goes in the
+// first 5.25" drive, which the ROM boots from in slot 6. Without it,
+// there's no 5.25" drive. Changes are written back a second after the
+// drive's motor turns off, and when the emulator quits.
 //
 // The keyboard emulates a US ADB keyboard: Command is the Mac's
 // Command key, Option is Option, and F12 is Reset (with Control, as
@@ -34,7 +44,7 @@
 // and write it back when the emulator quits. If the file is missing
 // or isn't 256 bytes, we start with ROM 3's defaults.
 //
-// FIXME: no sound, and no floppy or 3.5" drives yet.
+// FIXME: no sound, and no way to change disks while it's running.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -249,10 +259,12 @@ static void saveBram(const char *path)
 static void usage(const char *me)
 {
   fprintf(stderr,
-          "usage: %s -r rom [-d image] [-b bram] [-x seconds] [-o shot.png]\n"
+          "usage: %s -r rom [-d image] [-3 image] [-5 image] [-b bram] [-x seconds] [-o shot.png]\n"
           "       [-m script]\n"
           "  -r  the 256K ROM 3 image\n"
           "  -d  a hard disk image, on the HD32 card in slot 7\n"
+          "  -3  an 800K or 400K disk image, in the first 3.5\" drive\n"
+          "  -5  a 5.25\" disk image (.woz, .dsk, .do, .po, or .nib), in the first 5.25\" drive\n"
           "  -b  the battery RAM file (default ~/.aiie-gs-bram)\n"
           "  -x  quit after this many emulated seconds\n"
           "  -o  save the screen to this PNG when it quits\n"
@@ -266,16 +278,20 @@ int main(int argc, char *argv[])
   const char *romPath = NULL;
   const char *pngPath = NULL;
   const char *diskPath = NULL;
+  const char *disk35Path = NULL;
+  const char *disk525Path = NULL;
   std::string bramPath;
   double quitAfter = 0;
   std::vector<MouseStep> mouseScript;
   size_t nextMouseStep = 0;
   int ch;
 
-  while ((ch = getopt(argc, argv, "r:d:b:x:o:m:")) != -1) {
+  while ((ch = getopt(argc, argv, "r:d:3:5:b:x:o:m:")) != -1) {
     switch (ch) {
     case 'r': romPath = optarg; break;
     case 'd': diskPath = optarg; break;
+    case '3': disk35Path = optarg; break;
+    case '5': disk525Path = optarg; break;
     case 'b': bramPath = optarg; break;
     case 'x': quitAfter = atof(optarg); break;
     case 'o': pngPath = optarg; break;
@@ -310,6 +326,15 @@ int main(int argc, char *argv[])
     fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
+  if (disk35Path && !mmu.iwm.drive35[0].insert(disk35Path)) {
+    fprintf(stderr, "%s: not a 400K or 800K block image\n", disk35Path);
+    return 2;
+  }
+  if (disk525Path && !mmu.iwm.drive525[0].insert(disk525Path)) {
+    fprintf(stderr, "%s: not a 5.25\" disk image\n", disk525Path);
+    return 2;
+  }
+
   SDLDisplay *display = new SDLDisplay();
   SDL_SetWindowTitle(display->getWindow(), "Aiie! IIgs");
   display->clrScr(c_black);
@@ -318,6 +343,8 @@ int main(int argc, char *argv[])
   g_filemanager = new NixFileManager();
   GSSlotBus slotBus(&mmu);
   HD32 hd32(&slotBus);
+  // With no disk in it, the card's ROM hands the boot back to the ROM's
+  // slot scan, which goes on to the slots below it
   hd32.setEnabled(1);
   mmu.insertCard(7, &hd32);
   if (diskPath)
@@ -386,6 +413,8 @@ int main(int argc, char *argv[])
 
   if (!bramPath.empty())
     saveBram(bramPath.c_str());
+  if (!mmu.iwm.flush())
+    fprintf(stderr, "couldn't write a disk image\n");
 
   if (pngPath && !display->savePng(pngPath))
     fprintf(stderr, "%s: couldn't save the screen\n", pngPath);

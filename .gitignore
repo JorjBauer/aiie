@@ -29,5 +29,10 @@ tests/test-gskbd
 tests/test-gsvideo
 tests/test-gsirq
 tests/gshd-disk.img
+tests/gs35-disk.img
+tests/gs525-disk.*
 aiie-gs-sdl
 tests/test-gsrtc
+tests/test-iwm
+tests/iwm-disk.img
+tests/iwm-525.dsk

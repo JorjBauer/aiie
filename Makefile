@@ -59,7 +59,7 @@ TEENSY_SDIMAGE ?= AIIE.HEX
 # board in bootloader mode (you may need to press the button on the Teensy).
 PORT          ?=
 
-.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gstext test-gsvideo test-gskbd test-gsirq test-gsrtc
+.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gs35 test-gs525 test-gstext test-gsvideo test-gskbd test-gsirq test-gsrtc test-iwm
 .PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage
 
 all:
@@ -282,13 +282,17 @@ test-cpu816-selfcheck: tests/test-cpu816
 	./tests/test-cpu816 -q -z -d $(SS816_DIR)
 	./tests/test-cpu816 -q -t -d $(SS816_DIR) -n 1000
 
+# The IIgs's 5.25" drives read their disks with the wozzle library, as
+# the //e's Disk II does. These are the //e build's objects.
+GSWOZ_OBJS = apple/woz-serializer.o apple/wozhost-aiie.o $(WOZCORE_OBJS)
+
 # The IIgs ROM 3, headless: see tests/test-gsrom.cpp.
 #    make test-gsrom ROM=/path/to/rom3.bin
 # With EXPECT="text" it's a test, passing only if that's on the screen.
-GSROMTEST_SRCS = tests/test-gsrom.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsrtc.cpp \
+GSROMTEST_SRCS = tests/test-gsrom.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp \
                  iigs/gsglobals.cpp cpu816.cpp apple/hd32.cpp nix/nix-filemanager.cpp
 
-tests/test-gsrom: $(GSROMTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsrtc.h iigs/gsbram.h apple/hd32.h apple/hd32-rom.h
+tests/test-gsrom: $(GSROMTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/gsbram.h apple/hd32.h apple/hd32-rom.h
 	g++ -Wall -g -O2 -I . -I apple $(AIIE_CFLAGS) $(GSROMTEST_SRCS) -o tests/test-gsrom
 
 test-gsrom: tests/test-gsrom
@@ -303,58 +307,84 @@ test-gshd: tests/test-gsrom
 	cp "$(DISK)" tests/gshd-disk.img
 	./tests/test-gsrom -q -r "$(ROM)" -d tests/gshd-disk.img -c $(if $(CYCLES),$(CYCLES),8) $(if $(EXPECT),-e "$(EXPECT)") $(ARGS)
 
-GSTEXTTEST_SRCS = tests/test-gstext.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsrtc.cpp \
+# Test booting an 800K disk image from the first 3.5" drive, with
+# no disk in slot 7, so the ROM's scan gets to slot 5.
+#    make test-gs35 ROM=/path/to/rom3.bin DISK=disks/A2DeskTop-1.6-alpha3-en_800k.po \
+#         EXPECT="Starting Apple II DeskTop"
+test-gs35: tests/test-gsrom
+	@if [ -z "$(ROM)" ] || [ -z "$(DISK)" ]; then echo "usage: make test-gs35 ROM=/path/to/rom3.bin DISK=image [EXPECT=text] [CYCLES=millions]"; exit 2; fi
+	cp "$(DISK)" tests/gs35-disk.img
+	./tests/test-gsrom -q -r "$(ROM)" -3 tests/gs35-disk.img -c $(if $(CYCLES),$(CYCLES),30) $(if $(EXPECT),-e "$(EXPECT)") $(ARGS)
+
+# Test booting a 5.25" disk image from the first 5.25" drive, in slot 6
+#    make test-gs525 ROM=/path/to/rom3.bin DISK="disks/DOS 3.3 System Master.woz" \
+#         EXPECT="DOS VERSION 3.3"
+test-gs525: tests/test-gsrom
+	@if [ -z "$(ROM)" ] || [ -z "$(DISK)" ]; then echo "usage: make test-gs525 ROM=/path/to/rom3.bin DISK=image [EXPECT=text] [CYCLES=millions]"; exit 2; fi
+	d="$(DISK)"; rm -f tests/gs525-disk.*; cp "$$d" "tests/gs525-disk.$${d##*.}" && \
+	./tests/test-gsrom -q -r "$(ROM)" -5 tests/gs525-disk.* -c $(if $(CYCLES),$(CYCLES),40) $(if $(EXPECT),-e "$(EXPECT)") $(ARGS)
+
+GSTEXTTEST_SRCS = tests/test-gstext.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp \
                   cpu816.cpp iigs/gsglobals.cpp
 
-tests/test-gstext: $(GSTEXTTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsrtc.h iigs/gsbram.h apple/textglyph.h apple/font.h
-	g++ -Wall -g -O2 -I . -I apple $(GSTEXTTEST_SRCS) -o tests/test-gstext
+tests/test-gstext: $(GSTEXTTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/gsbram.h apple/textglyph.h apple/font.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSTEXTTEST_SRCS) -o tests/test-gstext
 
 test-gstext: tests/test-gstext
 	./tests/test-gstext
 
-GSVIDEOTEST_SRCS = tests/test-gsvideo.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsrtc.cpp \
+GSVIDEOTEST_SRCS = tests/test-gsvideo.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp \
                    cpu816.cpp iigs/gsglobals.cpp
 
-tests/test-gsvideo: $(GSVIDEOTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsrtc.h iigs/gsbram.h apple/textglyph.h
-	g++ -Wall -g -O2 -I . -I apple $(GSVIDEOTEST_SRCS) -o tests/test-gsvideo
+tests/test-gsvideo: $(GSVIDEOTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/gsbram.h apple/textglyph.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSVIDEOTEST_SRCS) -o tests/test-gsvideo
 
 test-gsvideo: tests/test-gsvideo
 	./tests/test-gsvideo
 
-GSKBDTEST_SRCS =tests/test-gskbd.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsrtc.cpp cpu816.cpp \
+GSKBDTEST_SRCS =tests/test-gskbd.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp cpu816.cpp \
                 iigs/gsglobals.cpp
 
-tests/test-gskbd: $(GSKBDTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsrtc.h iigs/gsbram.h
-	g++ -Wall -g -O2 -I . -I apple $(GSKBDTEST_SRCS) -o tests/test-gskbd
+tests/test-gskbd: $(GSKBDTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/gsbram.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSKBDTEST_SRCS) -o tests/test-gskbd
 
 test-gskbd: tests/test-gskbd
 	./tests/test-gskbd
 
-GSIRQTEST_SRCS = tests/test-gsirq.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsrtc.cpp cpu816.cpp \
+GSIRQTEST_SRCS = tests/test-gsirq.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp cpu816.cpp \
                  iigs/gsglobals.cpp
 
-tests/test-gsirq: $(GSIRQTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsrtc.h iigs/gsbram.h
-	g++ -Wall -g -O2 -I . -I apple $(GSIRQTEST_SRCS) -o tests/test-gsirq
+tests/test-gsirq: $(GSIRQTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/gsbram.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSIRQTEST_SRCS) -o tests/test-gsirq
 
 test-gsirq: tests/test-gsirq
 	./tests/test-gsirq
 
-GSRTCTEST_SRCS = tests/test-gsrtc.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsrtc.cpp cpu816.cpp \
+GSRTCTEST_SRCS = tests/test-gsrtc.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp cpu816.cpp \
                  iigs/gsglobals.cpp
 
-tests/test-gsrtc: $(GSRTCTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsrtc.h iigs/gsbram.h
-	g++ -Wall -g -O2 -I . -I apple $(GSRTCTEST_SRCS) -o tests/test-gsrtc
+tests/test-gsrtc: $(GSRTCTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/gsbram.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSRTCTEST_SRCS) -o tests/test-gsrtc
 
 test-gsrtc: tests/test-gsrtc
 	./tests/test-gsrtc
 
+IWMTEST_SRCS = tests/test-iwm.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp cpu816.cpp \
+               iigs/gsglobals.cpp nix/nix-filemanager.cpp
+
+tests/test-iwm: $(IWMTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/gsbram.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(IWMTEST_SRCS) -o tests/test-iwm
+
+test-iwm: tests/test-iwm
+	./tests/test-iwm
+
 # Haven't settled the rom handling yet, invoke like this - 
 #    ./aiie-gs-sdl -r /path/to/rom3.bin
 GSSDL_SRCS = sdl/aiie-gs.cpp sdl/sdl-display.cpp images.cpp cpu816.cpp \
-             iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/gsrtc.cpp iigs/gsdisplay.cpp \
+             iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/gsdisplay.cpp \
              iigs/gsglobals.cpp apple/hd32.cpp nix/nix-filemanager.cpp
 
-aiie-gs-sdl: $(GSSDL_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/gsrtc.h iigs/gsbram.h iigs/gsdisplay.h apple/textglyph.h apple/hd32.h apple/hd32-rom.h
+aiie-gs-sdl: $(GSSDL_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/gsbram.h iigs/gsdisplay.h apple/textglyph.h apple/hd32.h apple/hd32-rom.h
 	g++ $(CXXFLAGS) -I apple -I sdl $(GSSDL_SRCS) $(LDFLAGS) $(SDLLIBS) -o aiie-gs-sdl
 
 # hd32.rom, mouse.rom and parallel.rom are the card ROMs assembled from
