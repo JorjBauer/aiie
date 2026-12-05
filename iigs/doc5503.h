@@ -2,7 +2,11 @@
 #define __DOC5503_H
 
 #include <stdint.h>
+#ifdef TEENSYDUINO
+#include <Arduino.h>
+#else
 #include <pthread.h>
+#endif
 
 // The Ensoniq 5503 Digital Oscillator Chip (DOC) has 32 oscillators
 // that each step through a wavetable in the DOC's 64K of sound
@@ -82,7 +86,17 @@ class DOC5503 {
   double boxSum;
   double boxTime;
 
+  // The ring buffer is shared with the audio thread. The Teensy has only
+  // one core, and its audio library pulls samples in an interrupt; we
+  // turn off interrupts around ring work instead of using a mutex.
+#ifdef TEENSYDUINO
+  void lockRing() { __disable_irq(); }
+  void unlockRing() { __enable_irq(); }
+#else
   pthread_mutex_t ringLock;
+  void lockRing() { pthread_mutex_lock(&ringLock); }
+  void unlockRing() { pthread_mutex_unlock(&ringLock); }
+#endif
   int16_t ring[DOC_RING];
   int head, tail;       // samples go in at head and come out at tail
   bool playing;         // primed, and playing from the ring

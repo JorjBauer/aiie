@@ -55,6 +55,11 @@ void Disk525::eject()
   curWozTrack = 0xFF;
 }
 
+const char *Disk525::diskName()
+{
+  return disk ? disk->diskName() : "";
+}
+
 bool Disk525::flush()
 {
   return disk ? disk->flush() : true;

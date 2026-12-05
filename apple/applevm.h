@@ -12,7 +12,8 @@
 #include "uthernet2.h"
 
 #include "vm.h"
-class AppleVM : public VM {
+#include "biosmachine.h"
+class AppleVM : public VM, public BIOSMachine {
  public:
   AppleVM();
   virtual ~AppleVM();
@@ -41,6 +42,22 @@ class AppleVM : public VM {
   bool isMouseEnabled();
 
   void reassignSlots();
+
+  // BIOS interface. Drives 0 and 1 are the Disk II's, and 2 and 3 are
+  // the hard drive card's.
+  virtual const char *machineName() { return "//e"; }
+  virtual bool hasFeature(uint8_t f) { return true; }
+  virtual uint8_t driveCount() { return 4; }
+  virtual const char *driveLabel(uint8_t d);
+  virtual bool isHardDrive(uint8_t d) { return d >= 2; }
+  virtual const char *driveFilter(uint8_t d);
+  virtual const char *driveMissing(uint8_t d);
+  virtual const char *driveImage(uint8_t d);
+  virtual bool driveInsert(uint8_t d, const char *path, bool drawIt);
+  virtual void driveEject(uint8_t d);
+  virtual void warmReset();
+  virtual void coldReboot();
+  virtual void displayTypeChanged();
 
   DiskII *disk6;
   HD32 *hd32;

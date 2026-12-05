@@ -7,12 +7,17 @@
 #include <stdint.h>
 #endif
 
+#include "biosmachine.h"
+
 #define BIOS_MAXPATH 128 // maximum length of a single filename that we'll support
 
 class BIOS {
  public:
   BIOS();
   ~BIOS();
+
+  // The machine type, so the BIOS can figure out what menu items are relevant
+  void setMachine(BIOSMachine *m);
 
   // return true as long as it's still running
   bool loop();
@@ -47,7 +52,7 @@ class BIOS {
   void WarmReset();
   void ColdReboot();
 
-  void openBrowser(uint8_t kind, uint8_t drive);
+  void openBrowser(uint8_t drive);
   void refilter();
   void cacheDirectory();
   void enterDirectory(const char *name);
@@ -61,7 +66,6 @@ class BIOS {
   uint8_t sel;
   uint8_t speedIndex;
 
-  uint8_t browseKind;
   uint8_t browseDrive;
   uint16_t browseTop;
   uint16_t browseSel;

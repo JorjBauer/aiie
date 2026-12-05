@@ -399,6 +399,7 @@ void setup()
   println(" vm");
   Serial.flush();
   g_vm = new AppleVM();
+  bios.setMachine((AppleVM *)g_vm);
 
   // Now that the VM exists and it has created an MMU, we tell the CPU
   // how to access memory through the MMU.

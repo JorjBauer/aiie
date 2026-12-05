@@ -1,5 +1,8 @@
 #include <string.h>
 #include <time.h>
+#ifdef TEENSYDUINO
+#include <Arduino.h>
+#endif
 
 #include "gsrtc.h"
 #include "gsbram.h"
@@ -26,10 +29,17 @@ int64_t GSRTC::hostSeconds()
   if (testNow >= 0)
     return testNow;
 
+#ifdef TEENSYDUINO
+  // The Teensy's own clock already holds local time (the loader sets
+  // it from the computer's clock), so there's no time zone wonkiness
+  // here (we've already wonkied it up).
+  return (int64_t)Teensy3Clock.get() + RTC_EPOCH_1970;
+#else
   time_t t = time(NULL);
   struct tm lt;
   localtime_r(&t, &lt);
   return (int64_t)t + lt.tm_gmtoff + RTC_EPOCH_1970;
+#endif
 }
 
 uint32_t GSRTC::seconds()

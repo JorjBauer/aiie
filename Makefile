@@ -60,7 +60,7 @@ TEENSY_SDIMAGE ?= AIIE.HEX
 PORT          ?=
 
 .PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gs35 test-gs525 test-gstext test-gsvideo test-gskbd test-gsdoc test-gsirq test-gsrtc test-iwm
-.PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage
+.PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage teensy-gsbench teensy-gsbench-upload
 
 all:
 	@echo You want \'make sdl\', \'make linuxfb\', or \'make teensy\'.
@@ -101,7 +101,19 @@ teensy-upload teensy-install: roms
 	$(ARDUINO_CLI) compile --fqbn $(TEENSY_FQBN) --library $(CURDIR)/wozzle -u $(if $(PORT),-p $(PORT),) $(TEENSY_EXTRA) $(TEENSY_SKETCH)
 
 teensy-clean:
-	rm -rf $(TEENSY_BUILD)
+	rm -rf $(TEENSY_BUILD) $(GSBENCH_BUILD)
+
+#* The IIgs speed test for the Teensy (teensy-gsbench/teensy-gsbench.ino
+#* says what it measures). It needs ROM 3 on the SD card as /ROM3.BIN.
+#* Like the teensy sketch, it builds from symlinks to the shared
+#* sources and headers.
+GSBENCH_BUILD ?= teensy-gsbench/build
+
+teensy-gsbench:
+	$(ARDUINO_CLI) compile --fqbn $(TEENSY_FQBN) --library $(CURDIR)/wozzle --output-dir $(GSBENCH_BUILD) teensy-gsbench
+
+teensy-gsbench-upload:
+	$(ARDUINO_CLI) compile --fqbn $(TEENSY_FQBN) --library $(CURDIR)/wozzle -u $(if $(PORT),-p $(PORT),) teensy-gsbench
 
 # Build, then copy the firmware image to $(TEENSY_SDIMAGE) for SD-card
 # self-update: drop that file in the root of the Teensy's MicroSD card and
@@ -393,9 +405,9 @@ test-iwm: tests/test-iwm
 GSSDL_SRCS = sdl/aiie-gs.cpp sdl/sdl-display.cpp images.cpp cpu816.cpp \
              iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp iigs/gsdisplay.cpp \
              iigs/gsglobals.cpp apple/hd32.cpp nix/nix-filemanager.cpp \
-             sdl/sdl-gs-speaker.cpp wsola-speaker.cpp
+             sdl/sdl-gs-speaker.cpp wsola-speaker.cpp bios.cpp iigs/gsbiosmachine.cpp apple/usernet.cpp
 
-aiie-gs-sdl: $(GSSDL_SRCS) sdl/sdl-gs-speaker.h wsola-speaker.h cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h iigs/gsdisplay.h apple/textglyph.h apple/hd32.h apple/hd32-rom.h
+aiie-gs-sdl: $(GSSDL_SRCS) bios.h biosmachine.h iigs/gsbiosmachine.h sdl/sdl-gs-speaker.h wsola-speaker.h cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h iigs/gsdisplay.h apple/textglyph.h apple/hd32.h apple/hd32-rom.h
 	g++ $(CXXFLAGS) -I apple -I sdl $(GSSDL_SRCS) $(LDFLAGS) $(SDLLIBS) -o aiie-gs-sdl
 
 # hd32.rom, mouse.rom and parallel.rom are the card ROMs assembled from

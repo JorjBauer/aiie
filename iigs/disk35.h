@@ -35,8 +35,7 @@
 //
 // FIXME: steps and spin-up happen instantaneously, and I haven't tested
 // formatting disks or using single-sided ones yet. Writes get to the image
-// file only once the disk is ejected or the emulator quits. There's no
-// hook for inserting a disk yet either.
+// file only once the disk is ejected or the emulator quits.
 
 class Disk35 {
  public:
@@ -49,6 +48,8 @@ class Disk35 {
   void eject();
   bool flush();
   bool hasDisk() { return image != 0; }
+  // The image's path, or "" if nothing is in the drive
+  const char *diskName() { return image ? path : ""; }
 
   // The sense line for an address (above), at the given 2us cell on
   // the disk's clock
@@ -103,6 +104,7 @@ class Disk35 {
   bool *blockDirty;
   int fd;
   uint32_t dataOffset;  // past a .2mg header
+  char *path;           // the image file, NULL, or ""
 
   Track tracks[160];    // cylinder * 2 + side
 };

@@ -5,6 +5,7 @@
 #include "globals.h"
 #include "physicalspeaker.h"
 #include "apple/slot.h"
+#include "gsalloc.h"
 
 // bank selector offsets
 #define ROM_BANK_FF 0x30000   // bank $FF's offset in rom[]
@@ -12,9 +13,9 @@
 
 GSMMU::GSMMU()
 {
-  fastRam = (uint8_t *)calloc(16, 0x10000);
-  slowRam = (uint8_t *)calloc(2, 0x10000);
-  rom = (uint8_t *)calloc(4, 0x10000);
+  fastRam = (uint8_t *)gsCalloc(16, 0x10000);
+  slowRam = (uint8_t *)gsCalloc(2, 0x10000);
+  rom = (uint8_t *)gsCalloc(4, 0x10000);
   unhandledIO = NULL;
   memset(cards, 0, sizeof(cards));
   memset(cardRom, 0xFF, sizeof(cardRom));
@@ -36,9 +37,9 @@ GSMMU::GSMMU()
 
 GSMMU::~GSMMU()
 {
-  free(fastRam);
-  free(slowRam);
-  free(rom);
+  gsFree(fastRam);
+  gsFree(slowRam);
+  gsFree(rom);
 }
 
 bool GSMMU::loadROM(const uint8_t *data, uint32_t len)
@@ -87,6 +88,16 @@ void GSMMU::Reset()
   for (uint8_t n = 1; n < 8; n++)
     if (cards[n]) cards[n]->busReset();
   updateIrq();
+}
+
+void GSMMU::coldStart()
+{
+  memset(fastRam, 0, 16 * 0x10000);
+  memset(slowRam, 0, 2 * 0x10000);
+  memset(doc.ram, 0, 0x10000);
+  for (uint8_t n = 1; n < 8; n++)
+    if (cards[n]) cards[n]->Reset();
+  Reset();
 }
 
 void GSMMU::insertCard(uint8_t n, Slot *card)

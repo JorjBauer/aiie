@@ -20,9 +20,8 @@ extern "C"
 // and only the top few steps carried any level. A straight proportion of
 // full scale keeps the whole range usable (step 1 is ~1/15, 15 is full).
 //
-// FIXME: nothing sets g_volume on the IIgs yet, it's pinned to 7. The
-// Sound Control register's volume ($C03C bits 0-3, Hardware Reference
-// p. 105) may set the speaker's level too; the book doesn't say.
+// FIXME: the Sound Control register's volume ($C03C bits 0-3, Hardware
+// Reference p. 105) may set the speaker's level too; the book doesn't say.
 #define HIGHVAL ((int16_t)(((int32_t)0x4FFF * (g_volume)) / 15))
 #define LOWVAL  ((int16_t)(-(((int32_t)0x4FFF * (g_volume)) / 15)))
 
@@ -49,6 +48,13 @@ static void audioCallback(void *unused, Uint8 *stream, int len)
   int16_t *out = (int16_t *)stream;
 
   pthread_mutex_lock(&togmutex);
+
+  if (g_biosInterrupt) {
+    audioRunning = 0;
+    memset(stream, 0, len);
+    pthread_mutex_unlock(&togmutex);
+    return;
+  }
 
   // Speaker: wait for priming before producing, otherwise zero-fill.
   if (audioRunning) {

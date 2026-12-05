@@ -6,7 +6,7 @@
 //
 // The pattern is aiie-sdl's; this bundles a 65816, GSMMU, and
 // GSDisplay drawn through SDLDisplay. That means it's also missing
-// the debugger, BIOS, debug socket, prefs, and so on. I also haven't
+// the debugger, debug socket, prefs, and so on. I also haven't
 // figured out what to do about the rom yet so give it a path to a ROM 3
 // image (see tests/test-gsrom.cpp where I built it from two chip dumps).
 //
@@ -53,7 +53,20 @@
 //
 // The speaker and the Ensoniq DOC play through SDL audio.
 //
-// FIXME: no way to change disks while it's running.
+// BIOS opens with F10, like aiie-sdl; when I get to the electron
+// build this will probably be an issue, because I hijacked
+// command-control-escape which is the IIgs's actual key
+// combination. Sorry, later me!
+//
+// -k: scripts keystrokes, a list of "seconds,key" separated by
+// -semicolons (seconds are "real seconds since launch"). Key is one
+// -character, or text for f10, up, down, left, right, ret, esc, del.
+//
+// "png=file" saves the window to a PNG
+//
+//
+// FIXME: the BIOS's settings (the volume) and the disks it puts in
+// aren't kept between runs, because aiie-gs has no prefs yet.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,6 +89,9 @@
 #include "nix/nix-filemanager.h"
 #include "apple/hd32.h"
 #include "sdl-gs-speaker.h"
+#include "bios.h"
+#include "physicalkeyboard.h"
+#include "iigs/gsbiosmachine.h"
 
 // What SDLDisplay reads from aiie-sdl's globals. RA8875 (800x480) is
 // aiie-sdl's default window
@@ -96,6 +112,37 @@ void PhysicalDisplay::drawString(uint8_t, uint16_t, uint16_t, const char *) {}
 
 static GSMMU mmu;
 static Cpu816 cpu;
+static BIOS bios;
+
+// The BIOS reads its keys through a PhysicalKeyboard. While it's up,
+// handleKey() puts the keys here instead of sending them to the ADB.
+// (The //e's SDLKeyboard keeps the same kind of ring for its BIOS.)
+#define BIOS_KEYRING 32
+class GSBIOSKeyboard : public PhysicalKeyboard {
+ public:
+  GSBIOSKeyboard() : PhysicalKeyboard(NULL) { head = tail = 0; }
+  virtual void maintainKeyboard() {}
+  virtual bool kbhit() { return head != tail; }
+  virtual int8_t read() {
+    if (head == tail)
+      return PK_NONE;
+    uint8_t k = ring[tail];
+    tail = (uint8_t)((tail + 1) % BIOS_KEYRING);
+    return (int8_t)k;
+  }
+  void push(uint8_t k) {
+    uint8_t next = (uint8_t)((head + 1) % BIOS_KEYRING);
+    if (next != tail) {
+      ring[head] = k;
+      head = next;
+    }
+  }
+
+ private:
+  uint8_t ring[BIOS_KEYRING];
+  uint8_t head, tail;
+};
+static GSBIOSKeyboard biosKeys;
 
 static SDL_GameController *pad = NULL;
 static SDL_JoystickID padId = -1;
@@ -256,9 +303,45 @@ static uint8_t modifiersFor(uint16_t mod)
 // stays on until the last of them is released
 static std::set<SDL_Keycode> held;
 
+static void openBIOS()
+{
+  g_biosInterrupt = true;
+  held.clear();
+  mmu.adb.keyUp();
+}
+
+// Restore state from before openBIOS() was called. Real-time clock is
+// restarted so we don't race to make up for time spent in the BIOS.
+static void closeBIOS(Uint64 &start, int64_t &frames)
+{
+  g_biosInterrupt = false;
+  held.clear();
+  mmu.adb.keyUp();
+  mmu.adb.setModifiers(modifiersFor(SDL_GetModState()));
+  g_speaker->reset();
+  start = SDL_GetPerformanceCounter();
+  frames = 0;
+}
+
 static void handleKey(const SDL_KeyboardEvent &e)
 {
   uint16_t mod = SDL_GetModState();
+
+  if (g_biosInterrupt) {
+    // ADB codes for arrows, Delete, Return, Esc, usw. (physicalkeyboard.h)
+    bool keypad;
+    int c = asciiFor(e.keysym.sym, mod, &keypad);
+    if (e.type == SDL_KEYDOWN && c >= 0)
+      biosKeys.push((uint8_t)c);
+    return;
+  }
+
+  if (e.keysym.sym == SDLK_F10) {
+    if (e.type == SDL_KEYDOWN && !e.repeat)
+      openBIOS();
+    return;
+  }
+
   mmu.adb.setModifiers(modifiersFor(mod));
 
   // Control-Reset: the microcontroller pulls the RESET line (Firmware
@@ -321,6 +404,46 @@ static bool parseMouseScript(const char *s, std::vector<MouseStep> *steps)
   return true;
 }
 
+// "-k" actions, broken down into discrete steps
+struct KeyStep {
+  double when;
+  std::string key;
+};
+
+static bool parseKeyScript(const char *s, std::vector<KeyStep> *steps)
+{
+  while (*s) {
+    KeyStep k;
+    int used;
+    if (sscanf(s, "%lf,%n", &k.when, &used) != 1 || !used)
+      return false;
+    s += used;
+    const char *end = strchr(s, ';');
+    size_t n = end ? (size_t)(end - s) : strlen(s);
+    if (!n)
+      return false;
+    k.key.assign(s, n);
+    steps->push_back(k);
+    s += n;
+    if (*s == ';') s++;
+  }
+  return true;
+}
+
+// Translation for ADB key representation on the command line
+static int scriptKey(const std::string &k)
+{
+  if (k.size() == 1) return (uint8_t)k[0];
+  if (k == "up") return PK_UARR;
+  if (k == "down") return PK_DARR;
+  if (k == "left") return PK_LARR;
+  if (k == "right") return PK_RARR;
+  if (k == "ret") return PK_RET;
+  if (k == "esc") return PK_ESC;
+  if (k == "del") return PK_DEL;
+  return -1;
+}
+
 // Reads the battery RAM from path, if it's there and the right size
 static void loadBram(const char *path)
 {
@@ -357,7 +480,7 @@ static void usage(const char *me)
 {
   fprintf(stderr,
           "usage: %s -r rom [-d image] [-3 image] [-5 image] [-b bram] [-x seconds] [-o shot.png]\n"
-          "       [-m script]\n"
+          "       [-m script] [-k script]\n"
           "  -r  the 256K ROM 3 image\n"
           "  -d  a hard disk image, on the HD32 card in slot 7\n"
           "  -3  an 800K or 400K disk image, in the first 3.5\" drive\n"
@@ -365,7 +488,8 @@ static void usage(const char *me)
           "  -b  the battery RAM file (default ~/.aiie-gs-bram)\n"
           "  -x  quit after this many emulated seconds\n"
           "  -o  save the screen to this PNG when it quits\n"
-          "  -m  mouse script: \"seconds,dx,dy,button;...\"\n",
+          "  -m  mouse script: \"seconds,dx,dy,button;...\"\n"
+          "  -k  key script: \"seconds,key;...\" in real time (see aiie-gs.cpp)\n",
           me);
   exit(2);
 }
@@ -381,9 +505,11 @@ int main(int argc, char *argv[])
   double quitAfter = 0;
   std::vector<MouseStep> mouseScript;
   size_t nextMouseStep = 0;
+  std::vector<KeyStep> keyScript;
+  size_t nextKeyStep = 0;
   int ch;
 
-  while ((ch = getopt(argc, argv, "r:d:3:5:b:x:o:m:")) != -1) {
+  while ((ch = getopt(argc, argv, "r:d:3:5:b:x:o:m:k:")) != -1) {
     switch (ch) {
     case 'r': romPath = optarg; break;
     case 'd': diskPath = optarg; break;
@@ -395,6 +521,12 @@ int main(int argc, char *argv[])
     case 'm':
       if (!parseMouseScript(optarg, &mouseScript)) {
         fprintf(stderr, "-m: expected seconds,dx,dy,button;...\n");
+        return 2;
+      }
+      break;
+    case 'k':
+      if (!parseKeyScript(optarg, &keyScript)) {
+        fprintf(stderr, "-k: expected seconds,key;...\n");
         return 2;
       }
       break;
@@ -465,12 +597,56 @@ int main(int argc, char *argv[])
   mmu.setCpu(&cpu);
   cpu.Reset();
 
+  g_display = display;
+  g_keyboard = &biosKeys;
+  GSBIOSMachine biosMachine(&mmu, &cpu, &hd32);
+  bios.setMachine(&biosMachine);
+
   bool running = true;
   Uint64 start = SDL_GetPerformanceCounter();
+  Uint64 keys_began = start;   // the key script's clock
   double perfHz = (double)SDL_GetPerformanceFrequency();
   int64_t frames = 0;
 
   while (running) {
+    double real = (SDL_GetPerformanceCounter() - keys_began) / perfHz;
+    while (nextKeyStep < keyScript.size() && keyScript[nextKeyStep].when <= real) {
+      const std::string &k = keyScript[nextKeyStep++].key;
+      int c = scriptKey(k);
+      if (k == "quit") {
+        running = false;
+      } else if (k == "f10") {
+        if (!g_biosInterrupt)
+          openBIOS();
+      } else if (!k.compare(0, 4, "png=")) {
+        if (!display->savePng(k.c_str() + 4))
+          fprintf(stderr, "%s: couldn't save the screen\n", k.c_str() + 4);
+      } else if (c < 0) {
+        fprintf(stderr, "-k: there's no key called %s\n", k.c_str());
+      } else if (g_biosInterrupt) {
+        biosKeys.push((uint8_t)c);
+      } else {
+        mmu.adb.keyDown(c, false);
+        mmu.adb.keyUp();
+      }
+    }
+
+    if (g_biosInterrupt) {
+      SDL_Event e;
+      while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_QUIT)
+          running = false;
+        else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP)
+          handleKey(e.key);
+        else
+          padEvent(e);
+      }
+      if (!bios.loop())
+        closeBIOS(start, frames);
+      SDL_Delay(33);
+      continue;
+    }
+
     int64_t target = mmu.ticks + TICKS_PER_FRAME;
     while (mmu.ticks < target) {
       // A 65816 in WAI or STP makes no bus cycles, so the clock (and the

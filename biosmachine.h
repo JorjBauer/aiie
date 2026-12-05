@@ -1,0 +1,72 @@
+#ifndef __BIOSMACHINE_H
+#define __BIOSMACHINE_H
+
+#include <stdint.h>
+
+// BIOS abstraction layer so we can present one BIOS to multiple different
+// kinds of VMs.
+//
+// The drives are numbered from 0 in the order the main menu lists
+// them. Each machine decides which drives it has and what goes in
+// them.
+
+enum {
+  BIOS_CARDS = 0,     // slot cards and RamWorks
+  BIOS_DISPLAY,       // the //e's display types and Video7
+  BIOS_PADDLES,       // paddle inversion
+  BIOS_NETWORK,       // the Uthernet's NAT and WiFi
+  BIOS_SPEED,         // the CPU speed row
+  BIOS_ADVANCED,      // the monitor, debug info, and snapshots
+};
+
+class BIOSMachine {
+ public:
+  virtual ~BIOSMachine() {}
+
+  // The machine's name as printed for the user ("//e" or "IIgs")
+  virtual const char *machineName() = 0;
+
+  // Whether the BIOS shows one of the screens or settings above
+  virtual bool hasFeature(uint8_t f) = 0;
+
+  virtual uint8_t driveCount() = 0;
+  // The main menu's label for a drive, e.g. "Disk drive 1..."
+  virtual const char *driveLabel(uint8_t d) = 0;
+  
+  // A hard drive's new disk is only seen after a reboot, and its
+  // browser asks for a hard disk instead of a diskette
+  virtual bool isHardDrive(uint8_t d) = 0;
+  
+  // The file name endings the browser offers for a drive, three
+  // characters, comma separated (e.g. "dsk,.po,woz")
+  virtual const char *driveFilter(uint8_t d) = 0;
+  
+  // NULL if the drive is available to use, or why it isn't (the card's
+  // not installed or something like that)
+  virtual const char *driveMissing(uint8_t d) = 0;
+  
+  // The image in a drive (its path), or NULL or "" when it's empty
+  virtual const char *driveImage(uint8_t d) = 0;
+  
+  // Return false if the image isn't compatible with that
+  // drive. "drawIt" is false when the BIOS is on the screen, so the
+  // VM doesn't draw over it.
+  virtual bool driveInsert(uint8_t d, const char *path, bool drawIt) = 0;
+  virtual void driveEject(uint8_t d) = 0;
+
+  virtual void warmReset() = 0;
+  virtual void coldReboot() = 0;
+
+  // The card or RamWorks settings changed (BIOS_CARDS)
+  virtual void reassignSlots() {}
+  // The display type changed (BIOS_DISPLAY)
+  virtual void displayTypeChanged() {};
+  // Drop into the machine's monitor (BIOS_ADVANCED)
+  virtual void Monitor() {}
+
+  // Save and restore the whole machine (BIOS_ADVANCED)
+  virtual bool Suspend(const char *fn) { return false; }
+  virtual bool Resume(const char *fn) { return false; }
+};
+
+#endif

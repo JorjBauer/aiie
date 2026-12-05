@@ -14,7 +14,7 @@ class WozSerializer;
 // drive from the read logic.
 //
 // FIXME: this doesn't properly time the stepper motor moves (it moves
-// instantaneously). And there's no way to change disks yet.
+// instantaneously).
 
 class Disk525 {
  public:
@@ -26,6 +26,8 @@ class Disk525 {
   void eject();
   bool flush();
   bool hasDisk() { return disk != 0; }
+  // One of: the image's path, NULL, or ""
+  const char *diskName();
 
   // The four phase lines, one bit each
   void magnets(uint8_t on);

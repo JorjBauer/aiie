@@ -86,6 +86,7 @@ Disk35::Disk35()
   blockDirty = NULL;
   fd = -1;
   dataOffset = 0;
+  path = NULL;
   memset(tracks, 0, sizeof(tracks));
 }
 
@@ -155,6 +156,7 @@ bool Disk35::insert(const char *path)
   writeProtect = locked;
   switched = true;
   badSectors = 0;
+  this->path = strdup(path);
   return true;
 }
 
@@ -175,6 +177,8 @@ void Disk35::eject()
   imageSize = 0;
   sides = 0;
   motorOn = false;
+  free(path);
+  path = NULL;
 }
 
 void Disk35::freeTracks()

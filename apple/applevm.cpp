@@ -243,6 +243,69 @@ void AppleVM::insertHD(uint8_t drivenum, const char *filename)
   hd32->insertDisk(drivenum, filename);
 }
 
+const char *AppleVM::driveLabel(uint8_t d)
+{
+  static const char * const labels[4] = {
+    "Disk drive 1...",
+    "Disk drive 2...",
+    "Hard drive 1...",
+    "Hard drive 2...",
+  };
+  return labels[d & 3];
+}
+
+const char *AppleVM::driveFilter(uint8_t d)
+{
+  return isHardDrive(d) ? "img,hdv,2mg" : "dsk,.po,nib,woz";
+}
+
+const char *AppleVM::driveMissing(uint8_t d)
+{
+  if (isHardDrive(d))
+    return g_slotHD32 ? NULL : "No hard drive card.";
+  return g_slotDiskII ? NULL : "No Disk II controller.";
+}
+
+const char *AppleVM::driveImage(uint8_t d)
+{
+  return isHardDrive(d) ? HDName(d - 2) : DiskName(d);
+}
+
+bool AppleVM::driveInsert(uint8_t d, const char *path, bool drawIt)
+{
+  if (isHardDrive(d))
+    insertHD(d - 2, path);
+  else
+    insertDisk(d, path, drawIt);
+  return true;
+}
+
+void AppleVM::driveEject(uint8_t d)
+{
+  if (isHardDrive(d))
+    ejectHD(d - 2);
+  else
+    ejectDisk(d);
+}
+
+void AppleVM::warmReset()
+{
+  g_cpu->Reset();
+  busReset();
+}
+
+void AppleVM::coldReboot()
+{
+  Reset();
+  g_cpu->Reset();
+}
+
+void AppleVM::displayTypeChanged()
+{
+  if (vmdisplay)
+    ((AppleDisplay *)vmdisplay)->displayTypeChanged();
+}
+
 VMKeyboard * AppleVM::getKeyboard()
 {
   return keyboard;

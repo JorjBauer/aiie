@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "doc5503.h"
+#include "gsalloc.h"
 
 // The register groups (Hardware Reference p. 110, Table 5-4)
 #define R_FREQLO  0x00
@@ -36,8 +37,10 @@
 
 DOC5503::DOC5503()
 {
-  ram = (uint8_t *)calloc(1, 0x10000);
+  ram = (uint8_t *)gsCalloc(1, 0x10000);
+#ifndef TEENSYDUINO
   pthread_mutex_init(&ringLock, NULL);
+#endif
   head = tail = 0;
   playing = false;
   last = 0;
@@ -48,8 +51,10 @@ DOC5503::DOC5503()
 
 DOC5503::~DOC5503()
 {
-  free(ram);
+  gsFree(ram);
+#ifndef TEENSYDUINO
   pthread_mutex_destroy(&ringLock);
+#endif
 }
 
 void DOC5503::Reset()
@@ -251,20 +256,20 @@ void DOC5503::output(int32_t v, int64_t len)
       boxSum = 0;
       boxTime = 0;
 
-      pthread_mutex_lock(&ringLock);
+      lockRing();
       int next = (head + 1) % DOC_RING;
       if (next == tail)
         tail = (tail + 1) % DOC_RING;   // full: drop the oldest
       ring[head] = s;
       head = next;
-      pthread_mutex_unlock(&ringLock);
+      unlockRing();
     }
   }
 }
 
 void DOC5503::renderToBuffer(int16_t *buf, int count)
 {
-  pthread_mutex_lock(&ringLock);
+  lockRing();
   int have = (head - tail + DOC_RING) % DOC_RING;
   if (!playing && have >= PRIME)
     playing = true;
@@ -283,5 +288,5 @@ void DOC5503::renderToBuffer(int16_t *buf, int count)
     }
     buf[i] = last;
   }
-  pthread_mutex_unlock(&ringLock);
+  unlockRing();
 }

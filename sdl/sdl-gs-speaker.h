@@ -8,7 +8,7 @@
 class DOC5503;
 
 // The IIgs's built-in speaker ($C030), built from the //e's
-// (sdl/sdl-speaker.cpp) without its speed mute and its BIOS pause. It
+// (sdl/sdl-speaker.cpp) without its speed mute. It
 // mixes in the Ensoniq DOC where the //e mixes in the Mockingboard A.
 // GSMMU passes in the Mega II cycles for timing (14 ticks of the
 // master clock), which run at the //e's 1.023MHz, so the WSOLA

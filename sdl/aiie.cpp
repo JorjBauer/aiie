@@ -752,6 +752,7 @@ int main(int argc, char *argv[])
   // (The actual Apple VM we've built has them compiled in, though.) It will create its virutal
   // hardware (MMU, video driver, floppy, paddles, whatever).
   g_vm = new AppleVM();
+  bios.setMachine((AppleVM *)g_vm);
 
   g_keyboard = new SDLKeyboard(g_vm->getKeyboard());
   g_mouse = new SDLMouse();

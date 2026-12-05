@@ -80,6 +80,11 @@ class GSMMU : public Bus816 {
   // back to their power-on values. RAM is left alone.
   void Reset();
 
+  // At cold start the RAM and DOCs need to lose their contents; every card
+  // gets a power-on reset; and then we hit the RESET line itself. (Battery
+  // RAM keeps its contents.)
+  void coldStart();
+
   virtual uint8_t read(uint32_t addr, uint8_t kind);
   virtual void write(uint32_t addr, uint8_t val, uint8_t kind);
 
