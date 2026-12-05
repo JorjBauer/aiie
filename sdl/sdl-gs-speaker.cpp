@@ -30,7 +30,7 @@ extern "C"
 #define SAMPLEBYTES sizeof(int16_t)
 
 static pthread_mutex_t togmutex = PTHREAD_MUTEX_INITIALIZER;
-volatile uint8_t audioRunning = 0;
+static volatile uint8_t audioRunning = 0;   // sdl-speaker.cpp has one of its own
 // The DOC - we mix it in where the //e mixes in its Mockingboard
 static DOC5503 *doc = NULL;
 

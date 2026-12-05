@@ -53,6 +53,7 @@ static uint8_t g_scale = 1;
 static uint16_t g_ox = 0, g_oy = 0;
 
 static BIOSMachine *machine = NULL;
+static MachineSwitcher *switcher = NULL;
 
 static void layout()
 {
@@ -195,6 +196,7 @@ enum {
   SCR_ABOUT,
   SCR_BROWSE,
   SCR_NOTICE,
+  SCR_MACHINE,
   SCR_DONE,
 };
 
@@ -212,6 +214,7 @@ enum {
   IT_NETWORK,
   IT_VOLUME,
   IT_SPEED,
+  IT_MACHINE,
   IT_ADVANCED,
   IT_ABOUT,
 };
@@ -272,12 +275,17 @@ static void buildMenu()
   if (machine->hasFeature(BIOS_SPEED)) addItem(IT_SPEED);
   endGroup();
 
+  if (switcher) addItem(IT_MACHINE);
   if (machine->hasFeature(BIOS_ADVANCED)) addItem(IT_ADVANCED);
   addItem(IT_ABOUT);
 
   // Centered, with the help line one blank row below the last item
   uint8_t height = (uint8_t)(nItems + nGaps);
   uint8_t top = (uint8_t)((ROWS - height) / 2);
+  // The help line has to stay above the bottom bar, so a long menu
+  // has to move up to give it space
+  if (top + height + 1 > ROWS - 2)
+    top = (uint8_t)(ROWS - 3 - height);
   for (uint8_t i = 0; i < nItems; i++)
     menu[i].row = (uint8_t)(menu[i].row + top);
   helpRow = (uint8_t)(top + height + 1);
@@ -311,6 +319,7 @@ static const char *itemLabel(uint8_t i)
   case IT_NETWORK:   return "Network...";
   case IT_VOLUME:    return "Volume";
   case IT_SPEED:     return "CPU speed";
+  case IT_MACHINE:   return "Machine";
   case IT_ADVANCED:  return "Advanced...";
   case IT_ABOUT:     return "About Aiie";
   }
@@ -634,6 +643,11 @@ void BIOS::setMachine(BIOSMachine *m)
   machine = m;
 }
 
+void BIOS::setSwitcher(MachineSwitcher *s)
+{
+  switcher = s;
+}
+
 static void setSpeed(uint8_t idx)
 {
   if (idx >= NSPEEDS) idx = 1;
@@ -698,6 +712,7 @@ bool BIOS::loop()
     case SCR_ABOUT:    next = aboutScreen(redraw, key);    break;
     case SCR_BROWSE:   next = browseScreen(redraw, key);   break;
     case SCR_NOTICE:   next = messageScreen(redraw, key);  break;
+    case SCR_MACHINE:  next = machineScreen(redraw, key);  break;
     default:           next = SCR_DONE;                    break;
     }
 
@@ -802,6 +817,8 @@ void BIOS::drawMain()
   }
   if (machine->hasFeature(BIOS_SPEED))
     put(menu[menuIndex(IT_SPEED)].row, VCOL, speeds[speedIndex].name, ST_NORMAL);
+  if (switcher)
+    put(menu[menuIndex(IT_MACHINE)].row, VCOL, machine->machineName(), ST_NORMAL);
 
   // Explain why Resume is greyed out after a card/RamWorks change.
   if (cardsConfigChanged)
@@ -855,6 +872,8 @@ uint8_t BIOS::mainAction(int row)
     speedIndex = (uint8_t)((speedIndex + 1) % NSPEEDS);
     setSpeed(speedIndex);
     return SCR_MAIN;
+  case IT_MACHINE:
+    return SCR_MACHINE;
   }
   return SCR_MAIN;
 }
@@ -889,6 +908,9 @@ uint8_t BIOS::mainScreen(bool redraw, int key)
         if (v >= NSPEEDS) v = NSPEEDS - 1;
         speedIndex = (uint8_t)v;
         setSpeed(speedIndex);
+      } else if (menu[mainSel].item == IT_MACHINE) {
+        // There are only two, so either arrow changes it
+        return SCR_MACHINE;
       }
       paint = true;
     }
@@ -1939,6 +1961,43 @@ uint8_t BIOS::browseScreen(bool redraw, int key)
 
   if (paint) drawBrowser();
   return SCR_BROWSE;
+}
+
+static uint8_t otherMachine()
+{
+  return machine->machineType() == MACHINE_IIE ? MACHINE_IIGS : MACHINE_IIE;
+}
+
+uint8_t BIOS::machineScreen(bool redraw, int key)
+{
+  uint8_t to = otherMachine();
+  const char *toName = (to == MACHINE_IIGS) ? "IIgs" : "//e";
+
+  if (key == PK_ESC)
+    return SCR_MAIN;
+  if (key == PK_RET)
+    return switchMachine();
+
+  if (redraw) {
+    char buf[COLS + 1];
+    clear(" MACHINE ");
+    snprintf(buf, sizeof(buf), "Restart Aiie as the %s?", toName);
+    put(7, 3, buf, ST_NORMAL);
+    snprintf(buf, sizeof(buf), "The %s's settings and disks are", machine->machineName());
+    put(9, 3, buf, ST_NORMAL);
+    put(10, 3, "saved for when you switch back.", ST_NORMAL);
+    put(21, 2, "Return restarts. Esc returns.", ST_DIM);
+    g_display->flush();
+  }
+  return SCR_MACHINE;
+}
+
+uint8_t BIOS::switchMachine()
+{
+  splash("Restarting...");
+  // switchTo() only returns if it couldn't; if it succeeds, it restarts
+  const char *why = switcher->switchTo(otherMachine());
+  return notice(why ? why : "Couldn't change machines.", NULL, SCR_MAIN);
 }
 
 uint8_t BIOS::notice(const char *a, const char *b, uint8_t back)

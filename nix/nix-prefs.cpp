@@ -6,6 +6,7 @@
 #include <sys/types.h>
 #include <pwd.h>
 #include <string.h>
+#include <string>
 
 // The override set by --prefs, or NULL for ~/.aiie. Owned here and
 // never freed: it lives as long as the process does.
@@ -18,21 +19,21 @@ void NixPrefs::setPath(const char *path)
   g_prefsPathOverride = (path && *path) ? strdup(path) : NULL;
 }
 
+std::string NixPrefs::path(const char *suffix)
+{
+  std::string p;
+  if (g_prefsPathOverride) {
+    p = g_prefsPathOverride;
+  } else {
+    struct passwd *pw = getpwuid(getuid());
+    p = std::string(pw->pw_dir) + "/.aiie";
+  }
+  return p + suffix;
+}
+
 NixPrefs::NixPrefs()
 {
-  if (g_prefsPathOverride) {
-    prefsFilePath = strdup(g_prefsPathOverride);
-    return;
-  }
-
-  struct passwd *pw = getpwuid(getuid());
-
-  char *homedir = pw->pw_dir;
-  prefsFilePath = (char *)malloc(strlen(homedir) + 1 + strlen(".aiie") + 1);
-  
-  strcpy(prefsFilePath, homedir);
-  strcat(prefsFilePath, "/");
-  strcat(prefsFilePath, ".aiie");
+  prefsFilePath = strdup(path("").c_str());
 }
 
 NixPrefs::~NixPrefs()
@@ -79,4 +80,33 @@ bool NixPrefs::writePrefs(prefs_t *newPrefs)
 
   fclose(f);
   return true;
+}
+
+// The IIgs's file is the //e's with "-gs" on the end, so a scratch
+// instance's --prefs moves both
+
+bool NixPrefs::readGSPrefs(gsprefs_t *readTo)
+{
+  FILE *f = fopen(path("-gs").c_str(), "r");
+  if (!f)
+    return false;
+  bool ok = fread(readTo, sizeof(gsprefs_t), 1, f) == 1;
+  fclose(f);
+  return ok && readTo->magic == GSPREFSMAGIC &&
+    readTo->prefsSize == sizeof(gsprefs_t) &&
+    readTo->version == GSPREFSVERSION;
+}
+
+bool NixPrefs::writeGSPrefs(gsprefs_t *newPrefs)
+{
+  newPrefs->magic = GSPREFSMAGIC;
+  newPrefs->prefsSize = sizeof(gsprefs_t);
+  newPrefs->version = GSPREFSVERSION;
+  FILE *f = fopen(path("-gs").c_str(), "w");
+  if (!f)
+    return false;
+  bool ok = fwrite(newPrefs, sizeof(gsprefs_t), 1, f) == 1;
+  if (fclose(f) != 0)
+    ok = false;
+  return ok;
 }

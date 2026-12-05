@@ -25,12 +25,18 @@ SDLSRCS=sdl/sdl-speaker.cpp sdl/sdl-display.cpp sdl/sdl-keyboard.cpp sdl/sdl-pad
 
 SDLOBJS=sdl/sdl-speaker.o sdl/sdl-display.o sdl/sdl-keyboard.o sdl/sdl-paddles.o nix/nix-filemanager.o sdl/aiie.o sdl/sdl-printer.o nix/nix-clock.o nix/nix-prefs.o nix/debug-socket.o sdl/sdl-mouse.o sdl/sdl-uthernet2.o sdl/usernet-bsd.o
 
+# The IIgs, which aiie-sdl runs with --gs or from the BIOS's Machine
+# row. These stay out of aiie.mk's core list so the other builds that
+# share it don't get them.
+GSOBJS=cpu816.o iigs/gsmmu.o iigs/adb.o iigs/iwm.o iigs/disk35.o iigs/disk525.o iigs/gsrtc.o iigs/doc5503.o iigs/gsdisplay.o iigs/gsbiosmachine.o sdl/sdl-gs-speaker.o sdl/aiie-gs.o
+
 ROMS=apple/applemmu-rom.h apple/diskii-rom.h apple/parallel-rom.h apple/hd32-rom.h apple/mouse-rom.h
 
 # Some objects include the generated ROM headers, so every object waits
 # for them. Without this a parallel build of a fresh tree compiles those
 # files before the headers exist.
-$(COMMONOBJS) $(SDLOBJS) $(FBOBJS): | roms
+$(COMMONOBJS) $(SDLOBJS) $(GSOBJS) $(FBOBJS): | roms
+$(GSOBJS): | gsrom
 
 # ---- Teensy 4.1 firmware build (via arduino-cli) ----
 # The 'teensy' subdirectory is an Arduino sketch: teensy.ino plus symlinks to
@@ -43,10 +49,11 @@ $(COMMONOBJS) $(SDLOBJS) $(FBOBJS): | roms
 #   make teensy-install PORT=/dev/cu.usbmodem12345
 ARDUINO_CLI   ?= arduino-cli
 TEENSY_BOARD  ?= teensy:avr:teensy41
-# README builds at 528MHz ("Faster"); the 4.1 can go to 600. usb=serial
-# because keyboard input arrives via USBHost, not the device USB type.
-TEENSY_SPEED  ?= 528
+# The Teensy 4.1 runs at 600MHz. The //e is fine at 528MHz (the README
+# builds it at 528, "Faster"), but the IIgs runs too slowly at 528.
+TEENSY_SPEED  ?= 600
 TEENSY_OPT    ?= o2std
+# usb=serial because keyboard input arrives via USBHost, not the device USB type
 TEENSY_USB    ?= serial
 TEENSY_FQBN   ?= $(TEENSY_BOARD):speed=$(TEENSY_SPEED),opt=$(TEENSY_OPT),usb=$(TEENSY_USB)
 TEENSY_SKETCH ?= teensy
@@ -60,7 +67,7 @@ TEENSY_SDIMAGE ?= AIIE.HEX
 PORT          ?=
 
 .PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gs35 test-gs525 test-gstext test-gsvideo test-gskbd test-gsdoc test-gsirq test-gsrtc test-iwm
-.PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage teensy-gsbench teensy-gsbench-upload
+.PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage teensy-gsbench teensy-gsbench-upload gsrom
 
 all:
 	@echo You want \'make sdl\', \'make linuxfb\', or \'make teensy\'.
@@ -70,8 +77,8 @@ all:
 print-%:
 	@echo $($*)
 
-sdl: roms $(COMMONOBJS) $(SDLOBJS)
-	g++ $(LDFLAGS) $(SDLLIBS) -o aiie-sdl $(COMMONOBJS) $(SDLOBJS)
+sdl: roms gsrom $(COMMONOBJS) $(SDLOBJS) $(GSOBJS)
+	g++ $(LDFLAGS) $(SDLLIBS) -o aiie-sdl $(COMMONOBJS) $(SDLOBJS) $(GSOBJS)
 
 linuxfb: roms $(COMMONOBJS) $(FBOBJS)
 	g++ $(LDFLAGS) $(FBLIBS) -o aiie-fb $(COMMONOBJS) $(FBOBJS)
@@ -103,16 +110,12 @@ teensy-upload teensy-install: roms
 teensy-clean:
 	rm -rf $(TEENSY_BUILD) $(GSBENCH_BUILD)
 
-#* The IIgs speed test for the Teensy (teensy-gsbench/teensy-gsbench.ino
-#* says what it measures). It needs ROM 3 on the SD card as /ROM3.BIN.
-#* Like the teensy sketch, it builds from symlinks to the shared
-#* sources and headers.
 GSBENCH_BUILD ?= teensy-gsbench/build
 
-teensy-gsbench:
+teensy-gsbench: gsrom
 	$(ARDUINO_CLI) compile --fqbn $(TEENSY_FQBN) --library $(CURDIR)/wozzle --output-dir $(GSBENCH_BUILD) teensy-gsbench
 
-teensy-gsbench-upload:
+teensy-gsbench-upload: gsrom
 	$(ARDUINO_CLI) compile --fqbn $(TEENSY_FQBN) --library $(CURDIR)/wozzle -u $(if $(PORT),-p $(PORT),) teensy-gsbench
 
 # Build, then copy the firmware image to $(TEENSY_SDIMAGE) for SD-card
@@ -300,6 +303,8 @@ GSWOZ_OBJS = apple/woz-serializer.o apple/wozhost-aiie.o $(WOZCORE_OBJS)
 
 # The IIgs ROM 3, headless: see tests/test-gsrom.cpp.
 #    make test-gsrom ROM=/path/to/rom3.bin
+# ROM= defaults to the image the IIgs build uses.
+ROM ?= iigs-rom3.rom
 # With EXPECT="text" it's a test, passing only if that's on the screen.
 GSROMTEST_SRCS = tests/test-gsrom.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
                  iigs/gsglobals.cpp cpu816.cpp apple/hd32.cpp nix/nix-filemanager.cpp
@@ -400,15 +405,10 @@ tests/test-iwm: $(IWMTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs
 test-iwm: tests/test-iwm
 	./tests/test-iwm
 
-# Haven't settled the rom handling yet, invoke like this - 
-#    ./aiie-gs-sdl -r /path/to/rom3.bin
-GSSDL_SRCS = sdl/aiie-gs.cpp sdl/sdl-display.cpp images.cpp cpu816.cpp \
-             iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp iigs/gsdisplay.cpp \
-             iigs/gsglobals.cpp apple/hd32.cpp nix/nix-filemanager.cpp \
-             sdl/sdl-gs-speaker.cpp wsola-speaker.cpp bios.cpp iigs/gsbiosmachine.cpp apple/usernet.cpp
+gsrom: iigs/gsrom-rom.h
 
-aiie-gs-sdl: $(GSSDL_SRCS) bios.h biosmachine.h iigs/gsbiosmachine.h sdl/sdl-gs-speaker.h wsola-speaker.h cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h iigs/gsdisplay.h apple/textglyph.h apple/hd32.h apple/hd32-rom.h
-	g++ $(CXXFLAGS) -I apple -I sdl $(GSSDL_SRCS) $(LDFLAGS) $(SDLLIBS) -o aiie-gs-sdl
+iigs/gsrom-rom.h: iigs-rom3.rom util/gengsrom.pl
+	./util/gengsrom.pl iigs-rom3.rom iigs/gsrom-rom.h
 
 # hd32.rom, mouse.rom and parallel.rom are the card ROMs assembled from
 # apple/hd32rom.s, apple/mouserom.s and apple/parallelrom.s. The assembled
@@ -436,7 +436,7 @@ apple/parallel-rom.h: roms
 apple/mouse-rom.h: roms
 
 clean:
-	rm -f *.o *~ */*.o */*~ testharness.basic testharness.verbose testharness.extended testharness apple/diskii-rom.h apple/applemmu-rom.h apple/parallel-rom.h apple/hd32-rom.h apple/hd32rom.o apple/hd32rom.lst apple/mouse-rom.h apple/mouserom.o apple/mouserom.lst apple/parallelrom.o apple/parallelrom.lst aiie-sdl *.d */*.d $(WOZCORE_OBJS) wozzle/src/*.d
+	rm -f *.o *~ */*.o */*~ testharness.basic testharness.verbose testharness.extended testharness apple/diskii-rom.h apple/applemmu-rom.h apple/parallel-rom.h apple/hd32-rom.h apple/hd32rom.o apple/hd32rom.lst apple/mouse-rom.h apple/mouserom.o apple/mouserom.lst apple/parallelrom.o apple/parallelrom.lst iigs/gsrom-rom.h aiie-sdl *.d */*.d $(WOZCORE_OBJS) wozzle/src/*.d
 	rm -rf $(TEENSY_BUILD)
 
 # Automatic dependency handling
@@ -444,6 +444,7 @@ clean:
 -include apple/*.d
 -include nix/*.d
 -include sdl/*.d
+-include iigs/*.d
 -include wozzle/src/*.d
 
 %.o: %.cpp

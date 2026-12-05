@@ -19,12 +19,20 @@ enum {
   BIOS_ADVANCED,      // the monitor, debug info, and snapshots
 };
 
+// The different machine VMs this can run (the "machine" byte in prefs_t)
+enum {
+  MACHINE_IIE = 0,
+  MACHINE_IIGS = 1,
+};
+
 class BIOSMachine {
  public:
   virtual ~BIOSMachine() {}
 
   // The machine's name as printed for the user ("//e" or "IIgs")
   virtual const char *machineName() = 0;
+  // Which one it is (MACHINE_*)
+  virtual uint8_t machineType() = 0;
 
   // Whether the BIOS shows one of the screens or settings above
   virtual bool hasFeature(uint8_t f) = 0;
@@ -67,6 +75,15 @@ class BIOSMachine {
   // Save and restore the whole machine (BIOS_ADVANCED)
   virtual bool Suspend(const char *fn) { return false; }
   virtual bool Resume(const char *fn) { return false; }
+};
+
+class MachineSwitcher {
+ public:
+  virtual ~MachineSwitcher() {}
+
+  // Saves everything and restarts as that machine. It only returns if it
+  // can't, and then it returns a string describing why.
+  virtual const char *switchTo(uint8_t machine) = 0;
 };
 
 #endif

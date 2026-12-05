@@ -37,7 +37,13 @@ DebugSocket::DebugSocket()
   head = tail = NULL;
   newClient = false;
   clientClosed = false;
+  gsBIOSKey = NULL;
   pthread_mutex_init(&lock, NULL);
+}
+
+void DebugSocket::setIIgs(void (*biosKey)(uint8_t))
+{
+  gsBIOSKey = biosKey;
 }
 
 void DebugSocket::listenOn(uint16_t port)
@@ -296,11 +302,16 @@ void DebugSocket::replyf(const char *fmt, ...)
 
 void DebugSocket::prompt()
 {
-  replyf("debug [$%X]> ", g_cpu->pc);
+  if (gsBIOSKey)
+    reply("debug [IIgs]> ");
+  else
+    replyf("debug [$%X]> ", g_cpu->pc);
 }
 
 void DebugSocket::statusLine()
 {
+  if (gsBIOSKey)
+    return;
   uint8_t p = g_cpu->flags;
   replyf("OP: $%02x A: %02x  X: %02x  Y: %02x  PC: $%04x  SP: %02x  Flags: %c%cx%c%c%c%c%c\n",
 	 g_debugger.peek(g_cpu->pc, cpuBank),
@@ -429,6 +440,13 @@ void DebugSocket::handle(char *cmd)
   char buf[256];
   unsigned int val, val2;
   const char *args = cmd + 1;
+
+  // The rest of the commands need the //e's CPU, memory, or keyboard
+  if (gsBIOSKey && !strchr("QqBP", cmd[0])) {
+    reply("The IIgs only has Q, q, B, and P for now\r\n");
+    prompt();
+    return;
+  }
 
   switch (cmd[0]) {
   case 'c': // continue
@@ -735,7 +753,10 @@ void DebugSocket::handle(char *cmd)
 	} else {
 	  c = (uint8_t)*p++;
 	}
-	SDLKeyboard::injectBiosKey(c);
+	if (gsBIOSKey)
+	  gsBIOSKey(c);
+	else
+	  SDLKeyboard::injectBiosKey(c);
 	queued++;
       }
       replyf("%s; queued %u BIOS key%s\r\n",

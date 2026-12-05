@@ -20,6 +20,7 @@ class GSBIOSMachine : public BIOSMachine {
   GSBIOSMachine(GSMMU *mmu, Cpu816 *cpu, HD32 *hd32);
 
   virtual const char *machineName() { return "IIgs"; }
+  virtual uint8_t machineType() { return MACHINE_IIGS; }
   virtual bool hasFeature(uint8_t f) { return false; }
 
   virtual uint8_t driveCount() { return count; }

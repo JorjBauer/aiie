@@ -46,6 +46,7 @@ class AppleVM : public VM, public BIOSMachine {
   // BIOS interface. Drives 0 and 1 are the Disk II's, and 2 and 3 are
   // the hard drive card's.
   virtual const char *machineName() { return "//e"; }
+  virtual uint8_t machineType() { return MACHINE_IIE; }
   virtual bool hasFeature(uint8_t f) { return true; }
   virtual uint8_t driveCount() { return 4; }
   virtual const char *driveLabel(uint8_t d);

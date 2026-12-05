@@ -27,6 +27,10 @@ class DebugSocket {
 
   bool connected() { return cd != -1; }
 
+  // The IIgs is running, not the //e: only Q, q, B, and P work, and B
+  // pushes keypresses through this method
+  void setIIgs(void (*biosKey)(uint8_t));
+
   // ---- the listener thread's side; not for hosts ----
   void serve();
 
@@ -49,6 +53,7 @@ class DebugSocket {
   Cmd *head, *tail;
   volatile bool newClient;      // set by the listener when a client connects
   volatile bool clientClosed;   // set by the listener when the client went away
+  void (*gsBIOSKey)(uint8_t);   // set while the IIgs runs
 };
 
 extern DebugSocket g_debugSocket;

@@ -1,10 +1,12 @@
 __MACOSX
 .DS_Store
 apple2e.rom
+iigs-rom3.rom
 disk.rom
 *~
 *.o
 apple/applemmu-rom.h
+iigs/gsrom-rom.h
 apple/diskii-rom.h
 apple/parallel-rom.h
 apple/hd32-rom.h

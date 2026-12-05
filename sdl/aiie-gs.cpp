@@ -1,16 +1,9 @@
-// aiie-gs-sdl: the IIgs in an SDL window!
+// The IIgs's front end. aiie-sdl's main() (sdl/aiie.cpp) calls
+// runIIgs() when the IIgs is the machine to run: either with --gs,
+// or when it was the last machine that ran (the BIOS's Machine row
+// changes it).
 //
-// Until I unify it all, the IIgs needs a new front-end. Since I don't
-// understand how I'd unify it (architecturally) I'm starting with
-// this independent binary.
-//
-// The pattern is aiie-sdl's; this bundles a 65816, GSMMU, and
-// GSDisplay drawn through SDLDisplay. That means it's also missing
-// the debugger, debug socket, prefs, and so on. I also haven't
-// figured out what to do about the rom yet so give it a path to a ROM 3
-// image (see tests/test-gsrom.cpp where I built it from two chip dumps).
-//
-//   ./aiie-gs-sdl -r rom3.bin [-d disk.po] [-3 disk.po]
+//   ./aiie-sdl --gs [-d disk.po] [-3 disk.po]
 //
 // With -d, the image goes in aiie's HD32 hard-disk card in slot 7 (ROM
 // 3 sets slot 7 to "Your Card" by default), so the ROM's slot scan
@@ -46,10 +39,18 @@
 // work as switches 0 and 1 as on a real keyboard, and as in the //e
 // version.)
 //
-// The clock chip's battery RAM (the Control Panel settings) is kept in
-// ~/.aiie-gs-bram, or in the file given with -b. We read it at startup
-// and write it back when the emulator quits. If the file is missing
-// or isn't 256 bytes, we start with ROM 3's defaults.
+// The clock chip's battery RAM (the Control Panel settings) is kept
+// in ~/.aiie-gs-bram (next to the //e's prefs file, so --prefs moves
+// them as a pair), or in the file given with -b. We read it at
+// startup and write it back when the emulator quits. If the file is
+// missing or isn't 256 bytes, we start with ROM 3's defaults.
+//
+// The rest of the IIgs's settings (the ROM, the volume, the window
+// size, and the disks) are kept in ~/.aiie-gs the same way, and
+// anything on the command line overrides them.
+//
+// The debug socket (-p) answers Q, P, and B. Its other commands are
+// only for the //e for now.
 //
 // The speaker and the Ensoniq DOC play through SDL audio.
 //
@@ -64,14 +65,12 @@
 //
 // "png=file" saves the window to a PNG
 //
-//
-// FIXME: the BIOS's settings (the volume) and the disks it puts in
-// aren't kept between runs, because aiie-gs has no prefs yet.
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <errno.h>
 #include <pwd.h>
 #include <set>
 #include <string>
@@ -92,19 +91,11 @@
 #include "bios.h"
 #include "physicalkeyboard.h"
 #include "iigs/gsbiosmachine.h"
+#include "nix-prefs.h"
+#include "debug-socket.h"
+#include "aiie-gs.h"
+#include "iigs/gsrom-rom.h"
 
-// What SDLDisplay reads from aiie-sdl's globals. RA8875 (800x480) is
-// aiie-sdl's default window
-bool use8875 = true;
-uint8_t g_displayType = m_perfectcolor;
-uint8_t g_luminanceCutoff = 128;
-
-// These are in SDLDisplay's base class. The real ones
-// (physicaldisplay.cpp) draw the //e's UI and need its VM, and we don't
-// use that at all.
-void PhysicalDisplay::redraw() {}
-void PhysicalDisplay::drawCharacter(uint8_t, uint16_t, uint16_t, char) {}
-void PhysicalDisplay::drawString(uint8_t, uint16_t, uint16_t, const char *) {}
 
 // One video frame: 262 lines of 65 Mega II cycles, 14 master clocks each
 #define TICKS_PER_FRAME (262 * 65 * 14)
@@ -112,7 +103,7 @@ void PhysicalDisplay::drawString(uint8_t, uint16_t, uint16_t, const char *) {}
 
 static GSMMU mmu;
 static Cpu816 cpu;
-static BIOS bios;
+extern BIOS bios;
 
 // The BIOS reads its keys through a PhysicalKeyboard. While it's up,
 // handleKey() puts the keys here instead of sending them to the ADB.
@@ -143,6 +134,11 @@ class GSBIOSKeyboard : public PhysicalKeyboard {
   uint8_t head, tail;
 };
 static GSBIOSKeyboard biosKeys;
+
+static void gsBIOSKey(uint8_t k)
+{
+  biosKeys.push(k);
+}
 
 static SDL_GameController *pad = NULL;
 static SDL_JoystickID padId = -1;
@@ -303,9 +299,15 @@ static uint8_t modifiersFor(uint16_t mod)
 // stays on until the last of them is released
 static std::set<SDL_Keycode> held;
 
+// Whether openBIOS() has run for the BIOS that's up. The debug
+// socket's B raises g_biosInterrupt on its own, so the main loop
+// checks /this/ to catch /that/.
+static bool biosUp = false;
+
 static void openBIOS()
 {
   g_biosInterrupt = true;
+  biosUp = true;
   held.clear();
   mmu.adb.keyUp();
 }
@@ -315,6 +317,7 @@ static void openBIOS()
 static void closeBIOS(Uint64 &start, int64_t &frames)
 {
   g_biosInterrupt = false;
+  biosUp = false;
   held.clear();
   mmu.adb.keyUp();
   mmu.adb.setModifiers(modifiersFor(SDL_GetModState()));
@@ -479,9 +482,8 @@ static void saveBram(const char *path)
 static void usage(const char *me)
 {
   fprintf(stderr,
-          "usage: %s -r rom [-d image] [-3 image] [-5 image] [-b bram] [-x seconds] [-o shot.png]\n"
-          "       [-m script] [-k script]\n"
-          "  -r  the 256K ROM 3 image\n"
+          "usage: %s --gs [-d image] [-3 image] [-5 image] [-b bram] [-x seconds]\n"
+          "       [-o shot.png] [-m script] [-k script] [-p port] [-t title] [--prefs file]\n"
           "  -d  a hard disk image, on the HD32 card in slot 7\n"
           "  -3  an 800K or 400K disk image, in the first 3.5\" drive\n"
           "  -5  a 5.25\" disk image (.woz, .dsk, .do, .po, or .nib), in the first 5.25\" drive\n"
@@ -494,9 +496,52 @@ static void usage(const char *me)
   exit(2);
 }
 
-int main(int argc, char *argv[])
+static std::string gsBramPath;
+static SDLDisplay *gsDisplay = NULL;
+static HD32 *gsHD32 = NULL;
+static bool gsRunning = false;
+
+static void copyPath(char *to, const char *from)
 {
-  const char *romPath = NULL;
+  strncpy(to, from ? from : "", GSPREFS_PATH - 1);
+  to[GSPREFS_PATH - 1] = 0;
+}
+
+static void gsShutdown()
+{
+  if (!gsRunning)
+    return;
+  gsRunning = false;
+
+  if (!gsBramPath.empty())
+    saveBram(gsBramPath.c_str());
+  if (!mmu.iwm.flush())
+    fprintf(stderr, "couldn't write a disk image\n");
+
+  gsprefs_t p;
+  memset(&p, 0, sizeof(p));
+  p.volume = g_volume;
+  if (gsDisplay) {
+    int w, h;
+    SDL_GetWindowSize(gsDisplay->getWindow(), &w, &h);
+    p.windowWidth = w;
+    p.windowHeight = h;
+  }
+  for (int i = 0; i < 2; i++) {
+    copyPath(p.disk35[i], mmu.iwm.drive35[i].diskName());
+    copyPath(p.disk525[i], mmu.iwm.drive525[i].diskName());
+    if (gsHD32)
+      copyPath(p.hd[i], gsHD32->diskName(i));
+  }
+  if (!NixPrefs::writeGSPrefs(&p))
+    fprintf(stderr, "couldn't save the IIgs's settings\n");
+
+  saveMachineChoice(g_runMachine);
+}
+
+int runIIgs(int argc, char *argv[], long debugPort, const char *title,
+            MachineSwitcher *switcher)
+{
   const char *pngPath = NULL;
   const char *diskPath = NULL;
   const char *disk35Path = NULL;
@@ -509,9 +554,8 @@ int main(int argc, char *argv[])
   size_t nextKeyStep = 0;
   int ch;
 
-  while ((ch = getopt(argc, argv, "r:d:3:5:b:x:o:m:k:")) != -1) {
+  while ((ch = getopt(argc, argv, "d:3:5:b:x:o:m:k:")) != -1) {
     switch (ch) {
-    case 'r': romPath = optarg; break;
     case 'd': diskPath = optarg; break;
     case '3': disk35Path = optarg; break;
     case '5': disk525Path = optarg; break;
@@ -533,23 +577,27 @@ int main(int argc, char *argv[])
     default: usage(argv[0]);
     }
   }
-  if (!romPath) usage(argv[0]);
-  if (bramPath.empty()) {
-    struct passwd *pw = getpwuid(getuid());
-    if (pw)
-      bramPath = std::string(pw->pw_dir) + "/.aiie-gs-bram";
-  }
+  if (optind < argc)
+    usage(argv[0]);
 
-  FILE *f = fopen(romPath, "rb");
-  if (!f) { perror(romPath); return 2; }
-  std::vector<uint8_t> img(0x40001);
-  size_t len = fread(&img[0], 1, img.size(), f);
-  fclose(f);
-  if (!mmu.loadROM(&img[0], len)) {
-    fprintf(stderr, "%s: %lu bytes; a ROM 3 image is 262144\n", romPath,
-            (unsigned long)len);
-    return 2;
-  }
+  gsprefs_t prefs;
+  bool havePrefs = NixPrefs::readGSPrefs(&prefs);
+  if (!havePrefs)
+    memset(&prefs, 0, sizeof(prefs));
+
+  if (bramPath.empty())
+    bramPath = NixPrefs::path("-gs-bram");
+
+  mmu.loadROM(gsRomData, sizeof(gsRomData));
+
+  // The HD32 card's boot code jumps to the floppy's slot when it has no
+  // image, and that's slot 6 on the gs. These are the //e's globals,
+  // and the //e's prefs aren't read (or written) while the IIgs runs, so
+  // we populate it here.
+  g_slotDiskII = 6;
+  g_slotHD32 = 7;
+  if (havePrefs)
+    g_volume = prefs.volume;
 
 #ifdef __APPLE__
   // On macOS, SDL's own driver for a PS4 controller over Bluetooth
@@ -564,6 +612,19 @@ int main(int argc, char *argv[])
     fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
+
+  // The disk images open through the file manager (diskName() asks it
+  // for the name), so it has to exist before any of them go in
+  g_filemanager = new NixFileManager();
+
+  // The disks from last run, and then the command line can override
+  for (int i = 0; i < 2; i++) {
+    if (prefs.disk35[i][0] && mmu.iwm.drive35[i].present &&
+        !mmu.iwm.drive35[i].insert(prefs.disk35[i]))
+      fprintf(stderr, "%s: couldn't put it back in the 3.5\" drive\n", prefs.disk35[i]);
+    if (prefs.disk525[i][0] && !mmu.iwm.drive525[i].insert(prefs.disk525[i]))
+      fprintf(stderr, "%s: couldn't put it back in the 5.25\" drive\n", prefs.disk525[i]);
+  }
   if (disk35Path && !mmu.iwm.drive35[0].insert(disk35Path)) {
     fprintf(stderr, "%s: not a 400K or 800K block image\n", disk35Path);
     return 2;
@@ -574,25 +635,29 @@ int main(int argc, char *argv[])
   }
 
   SDLDisplay *display = new SDLDisplay();
-  SDL_SetWindowTitle(display->getWindow(), "Aiie! IIgs");
+  SDL_SetWindowTitle(display->getWindow(), title ? title : "Aiie! IIgs");
+  if (havePrefs)
+    display->setWindowSize(prefs.windowWidth, prefs.windowHeight);
   display->clrScr(c_black);
   SDL_StopTextInput();   // we read keys, not text
   g_speaker = new SDLGSSpeaker(&mmu.doc);
   g_speaker->begin();
 
-  g_filemanager = new NixFileManager();
   GSSlotBus slotBus(&mmu);
   HD32 hd32(&slotBus);
   // With no disk in it, the card's ROM hands the boot back to the ROM's
   // slot scan, which goes on to the slots below it
   hd32.setEnabled(1);
   mmu.insertCard(7, &hd32);
+  for (int i = 0; i < 2; i++)
+    if (prefs.hd[i][0])
+      hd32.insertDisk(i, prefs.hd[i]);
   if (diskPath)
     hd32.insertDisk(0, diskPath);
 
   GSDisplay *video = new GSDisplay(&mmu);   // its frame is 750K
-  if (!bramPath.empty())
-    loadBram(bramPath.c_str());
+  gsBramPath = bramPath;
+  loadBram(bramPath.c_str());
   cpu.SetBus(&mmu);
   mmu.setCpu(&cpu);
   cpu.Reset();
@@ -601,6 +666,17 @@ int main(int argc, char *argv[])
   g_keyboard = &biosKeys;
   GSBIOSMachine biosMachine(&mmu, &cpu, &hd32);
   bios.setMachine(&biosMachine);
+  bios.setSwitcher(switcher);
+
+  // From here on a quit (even the debug socket's exit()) saves
+  // everything
+  gsDisplay = display;
+  gsHD32 = &hd32;
+  gsRunning = true;
+  atexit(gsShutdown);
+
+  g_debugSocket.setIIgs(gsBIOSKey);
+  g_debugSocket.listenOn((uint16_t)debugPort);
 
   bool running = true;
   Uint64 start = SDL_GetPerformanceCounter();
@@ -609,6 +685,10 @@ int main(int argc, char *argv[])
   int64_t frames = 0;
 
   while (running) {
+    g_debugSocket.poll();
+    if (g_biosInterrupt && !biosUp)
+      openBIOS();
+
     double real = (SDL_GetPerformanceCounter() - keys_began) / perfHz;
     while (nextKeyStep < keyScript.size() && keyScript[nextKeyStep].when <= real) {
       const std::string &k = keyScript[nextKeyStep++].key;
@@ -698,14 +778,12 @@ int main(int argc, char *argv[])
       SDL_Delay((Uint32)((due - now) * 1000));
   }
 
-  if (!bramPath.empty())
-    saveBram(bramPath.c_str());
-  if (!mmu.iwm.flush())
-    fprintf(stderr, "couldn't write a disk image\n");
-
   if (pngPath && !display->savePng(pngPath))
     fprintf(stderr, "%s: couldn't save the screen\n", pngPath);
 
+  gsShutdown();
+  gsDisplay = NULL;
+  gsHD32 = NULL;
   delete display;   // and SDL_Quit
   return 0;
 }

@@ -6,7 +6,7 @@
 // Fun trivia: the Apple //e was in production from January 1983 to
 // November 1993. And the 65C02 in them supported weird BCD math modes.
 #define PREFSMAGIC 0x01831093
-#define PREFSVERSION 15
+#define PREFSVERSION 16
 
 #ifndef MAXPATH
 #define MAXPATH 255
@@ -83,7 +83,12 @@ typedef struct _prefs {
   // disk/hd path offsets and the footer do not move.
   uint8_t slotSoundSpeech;
 
-  char reserved[MAXPATH - 4 - 5 - 1 - 2 - 1 - 33 - 64 - 2 - 48 - 16 - 1 - 1 - 1]; // 255 is the Teensy MAXPATH size (less fields above)
+  // v16+: the machine to run (MACHINE_* in biosmachine.h), 0 = the //e.
+  // Carved from reserved so the disk/hd path offsets and the footer don't 
+  // move.
+  uint8_t machine;
+
+  char reserved[MAXPATH - 4 - 5 - 1 - 2 - 1 - 33 - 64 - 2 - 48 - 16 - 1 - 1 - 1 - 1]; // 255 is the Teensy MAXPATH size (less fields above)
 
   char disk1[MAXPATH];
   char disk2[MAXPATH];

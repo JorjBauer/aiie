@@ -298,7 +298,6 @@ int main(int argc, char *argv[])
   run(NULL);
 
   if (pressReset) {
-    // Control-Reset, as aiie-gs-sdl does it
     mmu.adb.setModifiers(ADBMOD_CONTROL);
     mmu.Reset();
     cpu.Reset();

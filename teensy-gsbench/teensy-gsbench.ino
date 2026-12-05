@@ -7,12 +7,12 @@
 
 #include "cpu816.h"
 #include "gsmmu.h"
+#include "gsrom-rom.h"
 
 extern "C" uint8_t external_psram_size;   // in MB, from the Teensy's startup code
 
 #define MASTER_HZ 14318180.0
 #define TICKS_PER_FRAME (262 * 65 * 14)
-#define ROM_SIZE (4 * 0x10000)
 
 static GSMMU *mmu;
 static Cpu816 *cpu;
@@ -246,17 +246,7 @@ void setup()
   if (!mmu->fastRam || !mmu->slowRam || !mmu->rom || !mmu->doc.ram)
     stop("couldn't allocate the IIgs's memory");
 
-  FsFile romFile = sd.open("/ROM3.BIN", O_READ);
-  if (!romFile)
-    stop("no /ROM3.BIN on the SD card");
-  if (romFile.size() != ROM_SIZE)
-    stop("/ROM3.BIN isn't 256K");
-  uint8_t *romData = (uint8_t *)extmem_malloc(ROM_SIZE);
-  if (!romData || romFile.read(romData, ROM_SIZE) != ROM_SIZE)
-    stop("couldn't read /ROM3.BIN");
-  romFile.close();
-  mmu->loadROM(romData, ROM_SIZE);
-  extmem_free(romData);
+  mmu->loadROM(gsRomData, sizeof(gsRomData));
 
   cpu = new Cpu816();
   cpu->SetBus(mmu);
