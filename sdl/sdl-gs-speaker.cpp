@@ -12,6 +12,7 @@ extern "C"
 
 #include "globals.h"
 #include "wsola-speaker.h"
+#include "iigs/doc5503.h"
 
 // Volume 0..15 maps LINEARLY to amplitude. The old form shifted 0x4FFF
 // right by (15 - g_volume), which HALVES the level per step: by mid-scale
@@ -31,6 +32,8 @@ extern "C"
 
 static pthread_mutex_t togmutex = PTHREAD_MUTEX_INITIALIZER;
 volatile uint8_t audioRunning = 0;
+// The DOC - we mix it in where the //e mixes in its Mockingboard
+static DOC5503 *doc = NULL;
 
 // Debug: dump wall-clock output to /tmp/out.wav. Compare with the
 // pre-WSOLA reference capture to see what the WSOLA pipeline is
@@ -61,6 +64,18 @@ static void audioCallback(void *unused, Uint8 *stream, int len)
     // live on.
     if (wsola_has_primed_fill(2 * SDLSIZE))
       audioRunning = 1;
+  }
+
+  // The DOC: always render regardless of speaker priming state
+  if (doc) {
+    int16_t mbBuf[SDLSIZE];
+    doc->renderToBuffer(mbBuf, outputCount);
+    for (int i = 0; i < outputCount; i++) {
+      int32_t mixed = (int32_t)out[i] + (int32_t)mbBuf[i];
+      if (mixed > 0x7FFF) mixed = 0x7FFF;
+      if (mixed < -0x7FFF) mixed = -0x7FFF;
+      out[i] = (int16_t)mixed;
+    }
   }
 
   // Keep-alive dither. The producer-frozen debugger test proved the periodic
@@ -109,8 +124,9 @@ static void audioCallback(void *unused, Uint8 *stream, int len)
   pthread_mutex_unlock(&togmutex);
 }
 
-SDLGSSpeaker::SDLGSSpeaker()
+SDLGSSpeaker::SDLGSSpeaker(DOC5503 *d)
 {
+  doc = d;
   toggleState = false;
   mixerValue = 0x80;
   pthread_mutex_init(&togmutex, NULL);

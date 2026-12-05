@@ -8,6 +8,7 @@
 #include "adb.h"
 #include "iwm.h"
 #include "gsrtc.h"
+#include "doc5503.h"
 
 // The IIgs memory map: fast RAM in banks $00 to $0F (ROM 3 has 1MB on
 // the board), the Mega II's slow RAM in $E0 and $E1, and the ROM in
@@ -59,6 +60,7 @@
 #define GSIRQ_ADBKEY  0x10
 #define GSIRQ_ADBDATA 0x20
 #define GSIRQ_ADBMOUSE 0x40
+#define GSIRQ_DOC     0x80
 
 // The source we use on the 65816's IRQ line
 #define IRQ816SRC_GS  0x0002
@@ -171,8 +173,7 @@ class GSMMU : public Bus816 {
   uint8_t soundctl;
   uint16_t soundaddr;
   uint8_t sounddata;  // a read returns the last byte latched
-  uint8_t docRegs[256];
-  uint8_t *docRam;
+  DOC5503 doc;
 
   // The cards in slots 1-7 (cards[0] is unused), and their ROM pages
   Slot *cards[8];

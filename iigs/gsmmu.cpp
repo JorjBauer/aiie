@@ -15,7 +15,6 @@ GSMMU::GSMMU()
   fastRam = (uint8_t *)calloc(16, 0x10000);
   slowRam = (uint8_t *)calloc(2, 0x10000);
   rom = (uint8_t *)calloc(4, 0x10000);
-  docRam = (uint8_t *)calloc(1, 0x10000);
   unhandledIO = NULL;
   memset(cards, 0, sizeof(cards));
   memset(cardRom, 0xFF, sizeof(cardRom));
@@ -40,7 +39,6 @@ GSMMU::~GSMMU()
   free(fastRam);
   free(slowRam);
   free(rom);
-  free(docRam);
 }
 
 bool GSMMU::loadROM(const uint8_t *data, uint32_t len)
@@ -80,7 +78,7 @@ void GSMMU::Reset()
   soundctl = 0;
   soundaddr = 0;
   sounddata = 0;
-  memset(docRegs, 0, sizeof(docRegs));
+  doc.Reset();
 
   adb.Reset();
   rtc.Reset();
@@ -203,6 +201,8 @@ void GSMMU::runEvents()
     }
   }
 
+  doc.run(ticks);
+
   // The clock chip's 1Hz, through the VGC (Firmware Reference p. 176)
   if (ticks >= nextSecond) {
     nextSecond += 14318180;
@@ -223,6 +223,7 @@ uint8_t GSMMU::irqSources()
   if (a & ADBST_KEYFULL) s |= GSIRQ_ADBKEY;
   if (a & ADBST_DATAFULL) s |= GSIRQ_ADBDATA;
   if (a & ADBST_MOUSEFULL) s |= GSIRQ_ADBMOUSE;
+  if (doc.irq()) s |= GSIRQ_DOC;
   return s;
 }
 
@@ -594,7 +595,10 @@ void GSMMU::ioWrite(uint8_t reg, uint8_t v)
     return;
   case 0x35: shadow = v; return;
   case 0x36: cyareg = v; return;
-  case 0x3C: soundctl = v & 0x7F; return;
+  case 0x3C:
+    soundctl = v & 0x7F;
+    doc.setVolume(v);
+    return;
   case 0x3D: soundWrite(v); return;
   case 0x3E: soundaddr = (soundaddr & 0xFF00) | v; return;
   case 0x3F: soundaddr = (soundaddr & 0x00FF) | (v << 8); return;
@@ -676,25 +680,22 @@ void GSMMU::lcSwitch(uint8_t reg, bool isWrite)
   lcBank2 = !(reg & 8);
 }
 
-// The sound GLU. SOUNDCTL bit 6 picks the DOC's RAM over its registers
-// and bit 5 increments the address after each access. A read returns
-// what the previous read latched, so the first read after setting the
-// address is a dummy.
-//
-// FIXME: the DOC itself, its oscillators and its interrupt
+// The sound GLU. SOUNDCTL bit 6 picks the DOC's RAM over its
+// registers and bit 5 increments the address after each access. A
+// read returns what the previous read latched, so the first read
+// after setting the address is a dummy. Looks the same for the DOC's
+// registers too: ROM 3 reads $E0 twice and keeps the second (FC/D54A,
+// FF/BDC5)?
 uint8_t GSMMU::soundRead()
 {
   uint8_t v = sounddata;
-  if (soundctl & 0x40)
-    sounddata = docRam[soundaddr];
-  else if ((soundaddr & 0xFF) == 0xE0)
-    // The Oscillator Interrupt register: bit 7 is 1 when no oscillator
-    // has interrupted (Hardware Reference p. 109, Table 5-3). The ROM's
-    // interrupt handler asks the DOC first, so a 0 here would claim
-    // every interrupt for the sound chip.
-    sounddata = 0x80;
-  else
-    sounddata = docRegs[soundaddr & 0xFF];
+  doc.run(ticks);
+  if (soundctl & 0x40) {
+    sounddata = doc.ram[soundaddr];
+  } else {
+    sounddata = doc.read(soundaddr & 0xFF);
+    updateIrq();   // reading $E0 clears an interrupt
+  }
   if (soundctl & 0x20)
     soundaddr++;
   return v;
@@ -702,10 +703,13 @@ uint8_t GSMMU::soundRead()
 
 void GSMMU::soundWrite(uint8_t v)
 {
-  if (soundctl & 0x40)
-    docRam[soundaddr] = v;
-  else
-    docRegs[soundaddr & 0xFF] = v;
+  doc.run(ticks);
+  if (soundctl & 0x40) {
+    doc.ram[soundaddr] = v;
+  } else {
+    doc.write(soundaddr & 0xFF, v);
+    updateIrq();   // an interrupt enable may have changed
+  }
   if (soundctl & 0x20)
     soundaddr++;
 }

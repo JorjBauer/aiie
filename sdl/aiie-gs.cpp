@@ -51,10 +51,9 @@
 // and write it back when the emulator quits. If the file is missing
 // or isn't 256 bytes, we start with ROM 3's defaults.
 //
-// The speaker plays through SDL audio.
+// The speaker and the Ensoniq DOC play through SDL audio.
 //
-// FIXME: no Ensoniq sound yet, and no way to change disks while it's
-// running.
+// FIXME: no way to change disks while it's running.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -446,7 +445,7 @@ int main(int argc, char *argv[])
   SDL_SetWindowTitle(display->getWindow(), "Aiie! IIgs");
   display->clrScr(c_black);
   SDL_StopTextInput();   // we read keys, not text
-  g_speaker = new SDLGSSpeaker();
+  g_speaker = new SDLGSSpeaker(&mmu.doc);
   g_speaker->begin();
 
   g_filemanager = new NixFileManager();
