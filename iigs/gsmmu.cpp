@@ -226,8 +226,18 @@ void GSMMU::runEvents()
 uint8_t GSMMU::irqSources()
 {
   uint8_t s = 0;
-  if (intflag & INT_VBL) s |= GSIRQ_VBL;
-  if (intflag & INT_QSEC) s |= GSIRQ_QSEC;
+  // The VBL and quarter-second flags only hold the IRQ line while their
+  // enables are on. System 6's loader clears the flags ($C047) and then
+  // turns the enables off ($C041), and a VBL that fires between the two
+  // would otherwise leave an IRQ the ROM's handler won't handle (it drops
+  // into the monitor and beeps forever).
+  //
+  // FIXME: the Firmware Reference (pp. 286-288) doesn't say whether
+  // clearing an enable drops the line while its flag is set; this is my
+  // interpretation that keeps the firmware's handler working
+  uint8_t on = intflag & inten;
+  if (on & INT_VBL) s |= GSIRQ_VBL;
+  if (on & INT_QSEC) s |= GSIRQ_QSEC;
   if ((vgcint & VGC_SCAN) && (vgcint & VGC_SCANEN)) s |= GSIRQ_SCAN;
   if ((vgcint & VGC_SECOND) && (vgcint & VGC_SECONDEN)) s |= GSIRQ_SECOND;
   uint8_t a = adb.irq();
