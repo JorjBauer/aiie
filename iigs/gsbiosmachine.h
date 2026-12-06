@@ -11,9 +11,8 @@ class HD32;
 // drives (slot 7). Slots are configured via the actual IIgs control panel,
 // with configuration in the battery RAM.
 //
-// FIXME: no CPU speed row. The IIgs has its own speed setting in the
-// Control Panel, and aiie-gs runs at the real machine's speed. I haven't 
-// decided how or if I want to run faster than that.
+// The BIOS's speed row (SDL only) runs it at a multiple of whatever the
+// Control Panel's speed.
 
 class GSBIOSMachine : public BIOSMachine {
  public:
@@ -36,7 +35,13 @@ class GSBIOSMachine : public BIOSMachine {
   virtual void warmReset();
   virtual void coldReboot();
 
+  // The front end's own saving (its disks, settings, and battery RAM
+  // files), for saveEverything()
+  void setSaver(void (*saver)()) { this->saver = saver; }
+  virtual void saveEverything() { if (saver) saver(); }
+
  private:
+  void (*saver)();
   enum { K_35, K_525, K_HD };
   struct Drive {
     uint8_t kind;

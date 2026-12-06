@@ -75,6 +75,11 @@ class BIOSMachine {
   // Save and restore the whole machine (BIOS_ADVANCED)
   virtual bool Suspend(const char *fn) { return false; }
   virtual bool Resume(const char *fn) { return false; }
+
+  // Write out whatever is waiting to be saved (disk images, settings).
+  // The BIOS calls this before a firmware update, which reboots into the
+  // new firmware without returning.
+  virtual void saveEverything() {}
 };
 
 class MachineSwitcher {

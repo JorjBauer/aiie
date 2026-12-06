@@ -276,7 +276,12 @@ static void buildMenu()
   endGroup();
 
   if (switcher) addItem(IT_MACHINE);
+
+#ifdef TEENSYDUINO
+  addItem(IT_ADVANCED);
+#else
   if (machine->hasFeature(BIOS_ADVANCED)) addItem(IT_ADVANCED);
+#endif
   addItem(IT_ABOUT);
 
   // Centered, with the help line one blank row below the last item
@@ -1539,38 +1544,68 @@ enum {
   AD_DEBUG,
   AD_SUSPEND,
   AD_RESTORE,
-#ifdef TEENSYDUINO
   AD_UPDATEFW,
-#endif
-  NADVANCED
+  AD_MAX
 };
+
+// The bios options this machine has: the Monitor, debug overlay, and
+// snapshots with BIOS_ADVANCED, and the firmware update on the Teensy
+static uint8_t adItems[AD_MAX];
+static uint8_t nAdvanced = 0;
+
+static void buildAdvanced(BIOSMachine *m)
+{
+  nAdvanced = 0;
+  if (m->hasFeature(BIOS_ADVANCED)) {
+    adItems[nAdvanced++] = AD_MONITOR;
+    adItems[nAdvanced++] = AD_DEBUG;
+    adItems[nAdvanced++] = AD_SUSPEND;
+    adItems[nAdvanced++] = AD_RESTORE;
+  }
+#ifdef TEENSYDUINO
+  adItems[nAdvanced++] = AD_UPDATEFW;
+#endif
+}
 
 void BIOS::drawAdvanced()
 {
+  buildAdvanced(machine);
+  if (sel >= nAdvanced)
+    sel = 0;
   clear(" ADVANCED ");
   uint8_t y = 3;
-  put(y, LCOL, "Drop to Monitor", sel == AD_MONITOR ? ST_INV : ST_NORMAL);
-  y++;
-  put(y, LCOL, "Debug overlay", sel == AD_DEBUG ? ST_INV : ST_NORMAL);
-  put(y, VCOL, debugModeName(g_debugMode), ST_NORMAL);
-  y++;
-  put(y, LCOL, "Save a snapshot", sel == AD_SUSPEND ? ST_INV : ST_NORMAL);
-  put(y, VCOL, "to suspend.vm", ST_DIM);
-  y++;
-  put(y, LCOL, "Restore the snapshot", sel == AD_RESTORE ? ST_INV : ST_NORMAL);
-  y++;
-#ifdef TEENSYDUINO
-  put(y, LCOL, "Update firmware", sel == AD_UPDATEFW ? ST_INV : ST_NORMAL);
-  put(y, VCOL, "from /AIIE.HEX", ST_DIM);
-  y++;
-#endif
+  for (uint8_t i = 0; i < nAdvanced; i++, y++) {
+    uint8_t st = (sel == i) ? ST_INV : ST_NORMAL;
+    switch (adItems[i]) {
+    case AD_MONITOR:
+      put(y, LCOL, "Drop to Monitor", st);
+      break;
+    case AD_DEBUG:
+      put(y, LCOL, "Debug overlay", st);
+      put(y, VCOL, debugModeName(g_debugMode), ST_NORMAL);
+      break;
+    case AD_SUSPEND:
+      put(y, LCOL, "Save a snapshot", st);
+      put(y, VCOL, "to suspend.vm", ST_DIM);
+      break;
+    case AD_RESTORE:
+      put(y, LCOL, "Restore the snapshot", st);
+      break;
+    case AD_UPDATEFW:
+      put(y, LCOL, "Update firmware", st);
+      put(y, VCOL, "from /AIIE.HEX", ST_DIM);
+      break;
+    }
+  }
 
-  put(11, 2, "Dropping to Monitor is the //e native", ST_DIM);
-  put(12, 2, "debugger at $FF69, live, no reboot.", ST_DIM);
-  put(14, 2, "Some debugging info can be shown in", ST_DIM);
-  put(15, 2, "the bottom-left corner.  L/R pick.", ST_DIM);
-  put(17, 2, "A snapshot is the whole machine, saved", ST_DIM);
-  put(18, 2, "to disk for restore later.", ST_DIM);
+  if (machine->hasFeature(BIOS_ADVANCED)) {
+    put(11, 2, "Dropping to Monitor is the //e native", ST_DIM);
+    put(12, 2, "debugger at $FF69, live, no reboot.", ST_DIM);
+    put(14, 2, "Some debugging info can be shown in", ST_DIM);
+    put(15, 2, "the bottom-left corner.  L/R pick.", ST_DIM);
+    put(17, 2, "A snapshot is the whole machine, saved", ST_DIM);
+    put(18, 2, "to disk for restore later.", ST_DIM);
+  }
 
   put(21, 2, "Up/Down move, Return select, Esc back", ST_DIM);
   g_display->flush();
@@ -1579,6 +1614,7 @@ void BIOS::drawAdvanced()
 uint8_t BIOS::advancedScreen(bool redraw, int key)
 {
   bool paint = redraw;
+  buildAdvanced(machine);   // the arrows below need nAdvanced
 
   switch (key) {
   case NOKEY:
@@ -1586,22 +1622,22 @@ uint8_t BIOS::advancedScreen(bool redraw, int key)
   case PK_ESC:
     return SCR_MAIN;
   case PK_UARR:
-    sel = (uint8_t)(sel ? sel - 1 : NADVANCED - 1);
+    sel = (uint8_t)(sel ? sel - 1 : nAdvanced - 1);
     paint = true;
     break;
   case PK_DARR:
-    sel = (uint8_t)((sel + 1) % NADVANCED);
+    sel = (uint8_t)((sel + 1) % nAdvanced);
     paint = true;
     break;
   case PK_LARR:
   case PK_RARR:
-    if (sel == AD_DEBUG) {
+    if (sel < nAdvanced && adItems[sel] == AD_DEBUG) {
       g_debugMode = (uint8_t)((g_debugMode + (key == PK_RARR ? 1 : NDEBUGMODES - 1)) % NDEBUGMODES);
       paint = true;
     }
     break;
   case PK_RET:
-    switch (sel) {
+    switch (sel < nAdvanced ? adItems[sel] : AD_MAX) {
     case AD_MONITOR:
       leaveBIOS();
       machine->Monitor();
@@ -1625,6 +1661,9 @@ uint8_t BIOS::advancedScreen(bool redraw, int key)
       // Reflash from /AIIE.HEX on the SD card. On success this reboots into
       // the new firmware and never returns; on failure (missing/invalid
       // file) it leaves the machine untouched and we redraw the menu.
+      // Since it doesn't come back, the machine saves its disks and
+      // settings first.
+      machine->saveEverything();
       teensySelfUpdateFromSD("/AIIE.HEX");
       paint = true;
       break;

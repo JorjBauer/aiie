@@ -21,6 +21,7 @@ GSBIOSMachine::GSBIOSMachine(GSMMU *mmu, Cpu816 *cpu, HD32 *hd32)
   this->mmu = mmu;
   this->cpu = cpu;
   this->hd32 = hd32;
+  saver = NULL;
 
   // The IWM has just one 3.5" drive for now (see IWM::IWM), so we only
   // list the second if it's actually "there"

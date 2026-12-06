@@ -725,6 +725,7 @@ FLASHMEM const char *gsSetup()
   builtin = new TeensyKeyboard(&builtinKeys);
   g_keyboard = &biosKeys;
   biosMachine = new GSBIOSMachine(mmu, cpu, hd32);
+  biosMachine->setSaver(saveAll);   // before a firmware update
   bios.setMachine(biosMachine);
   bios.setSwitcher(g_machineSwitcher);
 
