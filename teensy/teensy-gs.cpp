@@ -48,6 +48,10 @@
 #include "gsbiosmachine.h"
 #include "gsprefs.h"
 #include "hd32.h"
+#include "uthernet2.h"
+#include "uthernet2interface.h"
+#include "teensy-testconsole.h"
+#include "teensy-hangwatch.h"
 #include "gsrom-rom.h"
 
 extern "C" uint8_t external_psram_size;   // in MB, from the Teensy's startup code
@@ -56,6 +60,7 @@ extern BIOS bios;
 extern TeensyUSB usb;
 extern Bounce resetButtonDebouncer;
 extern void writePrefs();
+extern void bringUpUthernetLink();
 extern uint8_t usbScancode(uint8_t keycode);
 
 #define TICKS_PER_FRAME (262 * 65 * 14)
@@ -72,6 +77,7 @@ static Cpu816 *cpu = NULL;
 static GSDisplay *video = NULL;
 static GSSlotBus *slotBus = NULL;
 static HD32 *hd32 = NULL;
+static Uthernet2 *uthernet = NULL;
 static GSBIOSMachine *biosMachine = NULL;
 
 static TeensyKeyboard *builtin = NULL;
@@ -362,8 +368,14 @@ static bool writeFile(const char *name, const void *from, size_t len)
 
 FLASHMEM static bool readGSPrefs(gsprefs_t *p)
 {
-  return readFile(GSPREFS_FILE, p, sizeof(*p)) && p->magic == GSPREFSMAGIC &&
-    p->prefsSize == sizeof(gsprefs_t) && p->version == GSPREFSVERSION;
+  // A version 2 file is shorter, so this doesn't use readFile()
+  memset(p, 0, sizeof(*p));
+  FsFile f = sd()->open(GSPREFS_FILE, O_RDONLY);
+  if (!f)
+    return false;
+  int got = f.read(p, sizeof(*p));
+  f.close();
+  return got > 0 && gsPrefsValid(p, (size_t)got);
 }
 
 static void copyPath(char *to, const char *from)
@@ -384,6 +396,8 @@ FLASHMEM static void savePrefs()
   p.prefsSize = sizeof(gsprefs_t);
   p.version = GSPREFSVERSION;
   p.volume = g_volume;
+  if (biosMachine)
+    p.slotUthernet = biosMachine->uthernetSlot();
   for (int i = 0; i < 2; i++) {
     copyPath(p.disk35[i], mmu->iwm.drive35[i].diskName());
     copyPath(p.disk525[i], mmu->iwm.drive525[i].diskName());
@@ -439,6 +453,38 @@ FLASHMEM static void saveAll()
     Serial.println("IIgs: couldn't write a disk image");
   saveBram();
   savePrefs();
+}
+
+FLASHMEM static void readNetworkSettings()
+{
+  TeensyPrefs tp;
+  prefs_t p;
+  if (!tp.readPrefs(&p))
+    return;
+  if (p.version >= 10) {
+    strncpy(g_wifiSSID, p.wifiSSID, sizeof(g_wifiSSID) - 1);
+    g_wifiSSID[sizeof(g_wifiSSID) - 1] = 0;
+    strncpy(g_wifiPass, p.wifiPass, sizeof(g_wifiPass) - 1);
+    g_wifiPass[sizeof(g_wifiPass) - 1] = 0;
+  }
+  if (p.version >= 11) {
+    strncpy(g_natFwd, p.natFwd, sizeof(g_natFwd) - 1);
+    g_natFwd[sizeof(g_natFwd) - 1] = 0;
+  }
+  if (p.version >= 12) {
+    strncpy(g_natSubnet, p.natSubnet, sizeof(g_natSubnet) - 1);
+    g_natSubnet[sizeof(g_natSubnet) - 1] = 0;
+  }
+}
+
+// The Uthernet II's slot changed (or was set from the prefs)
+FLASHMEM static void uthernetSlotChanged(uint8_t slot)
+{
+  if (slot && !g_uthernet) {
+    bringUpUthernetLink();
+    if (g_uthernet)
+      g_uthernet->applyForwardConfig();
+  }
 }
 
 bool gsCanRun()
@@ -653,6 +699,44 @@ static void drawStrip(uint16_t *fb)
   memcpy(fb + STRIP_Y * GS_FRAME_W, strip, STRIP_H * GS_FRAME_W * sizeof(uint16_t));
 }
 
+#ifdef AIIE_TEST_CONSOLE
+// The IIgs's side of the test console (teensy-testconsole.h): keys go
+// to the ADB, and the BIOS's keys to its ring
+FLASHMEM static void tcKeyDown(uint8_t k) { mmu->adb.keyDown(k, false); }
+FLASHMEM static void tcKeyUp(uint8_t k) { mmu->adb.keyUp(); }
+FLASHMEM static void tcBiosKey(uint8_t k) { biosKeys.push(k); }
+
+FLASHMEM static char tcFold(uint8_t c)
+{
+  c &= 0x7F;
+  return (char)(c < 0x20 ? c + 0x40 : c);
+}
+
+// The text page from banks $E0 and $E1
+FLASHMEM static uint8_t tcText(char out[24][80])
+{
+  const uint8_t *e0 = mmu->slowRam;
+  const uint8_t *e1 = mmu->slowRam + 0x10000;
+  bool col80 = mmu->col80;
+  uint16_t base = (!col80 && mmu->page2 && !mmu->store80) ? 0x800 : 0x400;
+  for (uint8_t r = 0; r < 24; r++) {
+    uint16_t row = base + 0x80 * (r & 7) + 0x28 * (r >> 3);
+    for (uint8_t i = 0; i < 40; i++) {
+      if (col80) {
+        out[r][i * 2] = tcFold(e1[row + i]);
+        out[r][i * 2 + 1] = tcFold(e0[row + i]);
+      } else
+        out[r][i] = tcFold(e0[row + i]);
+    }
+  }
+  return col80 ? 80 : 40;
+}
+
+FLASHMEM static double tcSeconds() { return mmu->ticks / MASTER_HZ; }
+FLASHMEM static float tcBattery() { return batteryVolts; }
+static TestConsoleHooks tcHooks;
+#endif
+
 FLASHMEM const char *gsSetup()
 {
   if (!external_psram_size)
@@ -726,8 +810,23 @@ FLASHMEM const char *gsSetup()
   g_keyboard = &biosKeys;
   biosMachine = new GSBIOSMachine(mmu, cpu, hd32);
   biosMachine->setSaver(saveAll);   // before a firmware update
+
+  readNetworkSettings();
+  uthernet = new Uthernet2(slotBus);
+  biosMachine->setUthernet(uthernet, prefs.slotUthernet, uthernetSlotChanged);
   bios.setMachine(biosMachine);
   bios.setSwitcher(g_machineSwitcher);
+#ifdef AIIE_TEST_CONSOLE
+  tcHooks.machine = "gs";
+  tcHooks.keyDown = tcKeyDown;
+  tcHooks.keyUp = tcKeyUp;
+  tcHooks.biosKey = tcBiosKey;
+  tcHooks.textScreen = tcText;
+  tcHooks.seconds = tcSeconds;
+  tcHooks.battery = tcBattery;
+  tcHooks.bios = biosMachine;
+  testConsoleSetHooks(&tcHooks);
+#endif
 
   usb.init();
   usb.attachKeypress(gsKeypress);
@@ -792,6 +891,7 @@ FLASHMEM static void status()
 
 void gsLoop()
 {
+  hangCrumb(HW_PHASE, HWP_GS_INPUT);   // only in -DAIIE_HANG_WATCH builds
   uint32_t c0 = ARM_DWT_CYCCNT;
   tickClock();
   usb.maintain();
@@ -810,6 +910,7 @@ void gsLoop()
   }
 
   if (g_biosInterrupt) {
+    hangCrumb(HW_PHASE, HWP_GS_BIOS);
     static uint64_t nextBios = 0;
     if (!biosUp) {
       openBIOS();
@@ -826,45 +927,73 @@ void gsLoop()
   uint32_t c1 = ARM_DWT_CYCCNT;
   inputCycles += c1 - c0;
 
+  hangCrumb(HW_PHASE, HWP_GS_CPU);
   int64_t target = mmu->ticks + TICKS_PER_FRAME;
   uint32_t frameStart = ARM_DWT_CYCCNT;
   uint32_t steps = 0;
-  while (mmu->ticks < target) {
-    // A 65816 in WAI or STP registers no bus cycles, so the clock (and the
-    // interrupts that would wake it) has to move on without it
-    if (cpu->stopped || (cpu->waiting && !cpu->irqPending && !cpu->nmiPending))
-      mmu->idle(target);
-    else
-      cpu->step();
-    // A frame should take 16.7ms. One that takes more than a second
-    // is stuck; give up on it, so the loop (and the reset button's
-    // BIOS) keeps running.
-    if (!(++steps & 0xF) &&
-        ARM_DWT_CYCCNT - frameStart > F_CPU_ACTUAL)
-      break;
+  // With a Uthernet, the frame runs in segments of 4 lines and the
+  // network is serviced before each chunk (about 4,000 times a
+  // second).  Without an Uthernet, it's done in one pass so the
+  // inner loop has nothing extra.
+  bool net = biosMachine->uthernetSlot() != 0;
+  bool stuck = false;
+  while (mmu->ticks < target && !stuck) {
+    int64_t until = target;
+    if (net) {
+      uthernet->tick(mmu->megaCycles());
+      if (mmu->ticks + 4 * 65 * 14 < target)
+        until = mmu->ticks + 4 * 65 * 14;
+    }
+    while (mmu->ticks < until) {
+      // A 65816 in WAI or STP registers no bus cycles, so the clock (and the
+      // interrupts that would wake it) has to move on without it
+#ifdef AIIE_HANG_WATCH
+      if (!(steps & 0xFF))
+        hangCrumb(HW_PC, ((uint32_t)cpu->pbr << 16) | cpu->pc);
+#endif
+      if (cpu->stopped || (cpu->waiting && !cpu->irqPending && !cpu->nmiPending))
+        mmu->idle(until);
+      else
+        cpu->step();
+      // A frame should take 16.7ms. One that takes more than a second
+      // is stuck; give up on it, so the loop (and the reset button's
+      // BIOS) keeps running.
+      if (!(++steps & 0xF) &&
+          ARM_DWT_CYCCNT - frameStart > F_CPU_ACTUAL) {
+        stuck = true;
+        break;
+      }
+    }
   }
   uint32_t c2 = ARM_DWT_CYCCNT;
   cpuCycles += c2 - c1;
+  hangCrumb(HW_PHASE, HWP_GS_SPEAKER);
   g_speaker->maintainSpeaker(mmu->megaCycles(), 0);
   frames++;
   statFrames++;
 
+  hangCrumb(HW_PHASE, HWP_GS_DRAW);
   if (!(frames & 1)) {
     uint32_t t = micros();
     video->draw();
+    hangCrumb(HW_PHASE, HWP_GS_DRAWN);
     if (strip)
       drawStrip(((TeensyDisplay *)g_display)->frame16());
+    hangCrumb(HW_PHASE, HWP_GS_STRIPPED);
     ((TeensyDisplay *)g_display)->blit();
+    hangCrumb(HW_PHASE, HWP_GS_BLITTED);
     drawUs += micros() - t;
     drawCount++;
   }
   uint32_t c3 = ARM_DWT_CYCCNT;
   drawCycles += c3 - c2;
 
+  hangCrumb(HW_PHASE, HWP_GS_BATTERY);
   mmu->paddle[0] = g_paddles->paddle0();
   mmu->paddle[1] = g_paddles->paddle1();
   runBattery(realUs);
 
+  hangCrumb(HW_PHASE, HWP_GS_SAVE);
   // Save what's changed every couple seconds (about 120 frames)
   if (!(frames % 120)) {
     flushIdle35();
@@ -874,10 +1003,12 @@ void gsLoop()
   uint32_t c4 = ARM_DWT_CYCCNT;
   saveCycles += c4 - c3;
 
+  hangCrumb(HW_PHASE, HWP_GS_STATUS);
   tickClock();
   if (realUs - statStart >= 5000000)
     status();
 
+  hangCrumb(HW_PHASE, HWP_GS_PACING);
   // Hold to real time: frame n is due n frame lengths after we began.
   // If we're far behind (e.g. after an SD card write), reset the counter 
   // and pretend it didn't happen; running flat out to "catch up" would be

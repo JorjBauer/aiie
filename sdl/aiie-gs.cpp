@@ -61,7 +61,7 @@
 //
 // -k: scripts keystrokes, a list of "seconds,key" separated by
 // -semicolons (seconds are "real seconds since launch"). Key is one
-// -character, or text for f10, up, down, left, right, ret, esc, del.
+// -character, or text for f10, up, down, left, right, ret, esc, del, tab.
 //
 // "png=file" saves the window to a PNG
 //
@@ -88,6 +88,8 @@
 #include "nix/nix-filemanager.h"
 #include "apple/hd32.h"
 #include "sdl-gs-speaker.h"
+#include "apple/uthernet2.h"
+#include "sdl-uthernet2.h"
 #include "bios.h"
 #include "physicalkeyboard.h"
 #include "iigs/gsbiosmachine.h"
@@ -444,6 +446,7 @@ static int scriptKey(const std::string &k)
   if (k == "ret") return PK_RET;
   if (k == "esc") return PK_ESC;
   if (k == "del") return PK_DEL;
+  if (k == "tab") return PK_TAB;
   return -1;
 }
 
@@ -499,6 +502,34 @@ static void usage(const char *me)
 static std::string gsBramPath;
 static SDLDisplay *gsDisplay = NULL;
 static HD32 *gsHD32 = NULL;
+static GSBIOSMachine *gsMachine = NULL;
+static Uthernet2 *gsUthernet = NULL;
+
+// The Uthernet II's slot changed (or was set from the prefs). The
+// network (the //e's NAT, see sdl-uthernet2.cpp) starts the first time
+// there's a card.
+static void uthernetSlotChanged(uint8_t slot)
+{
+  if (slot && !g_uthernet)
+    g_uthernet = new SDLUthernet2();
+}
+
+static void readNetworkSettings()
+{
+  NixPrefs np;
+  prefs_t p;
+  if (!np.readPrefs(&p))
+    return;
+  if (p.version >= 11) {
+    strncpy(g_natFwd, p.natFwd, sizeof(g_natFwd) - 1);
+    g_natFwd[sizeof(g_natFwd) - 1] = 0;
+    g_natPortOffset = p.natPortOffset;
+  }
+  if (p.version >= 12) {
+    strncpy(g_natSubnet, p.natSubnet, sizeof(g_natSubnet) - 1);
+    g_natSubnet[sizeof(g_natSubnet) - 1] = 0;
+  }
+}
 static bool gsRunning = false;
 
 static void copyPath(char *to, const char *from)
@@ -522,6 +553,8 @@ static void gsShutdown()
   memset(&p, 0, sizeof(p));
   p.volume = g_volume;
   p.speed = (uint16_t)(g_speed / (1023000 / 2));
+  if (gsMachine)
+    p.slotUthernet = gsMachine->uthernetSlot();
   if (gsDisplay) {
     int w, h;
     SDL_GetWindowSize(gsDisplay->getWindow(), &w, &h);
@@ -674,6 +707,12 @@ int runIIgs(int argc, char *argv[], long debugPort, const char *title,
   GSBIOSMachine biosMachine(&mmu, &cpu, &hd32);
   bios.setMachine(&biosMachine);
   bios.setSwitcher(switcher);
+  gsMachine = &biosMachine;
+
+  readNetworkSettings();
+  gsUthernet = new Uthernet2(&slotBus);
+  biosMachine.setUthernet(gsUthernet, havePrefs ? prefs.slotUthernet : 0,
+                          uthernetSlotChanged);
 
   // From here on a quit (even the debug socket's exit()) saves
   // everything
@@ -736,14 +775,23 @@ int runIIgs(int argc, char *argv[], long debugPort, const char *title,
     }
 
     int64_t target = mmu.ticks + TICKS_PER_FRAME;
+    bool net = biosMachine.uthernetSlot() != 0;
     while (mmu.ticks < target) {
-      // A 65816 in WAI or STP makes no bus cycles, so the clock (and the
-      // interrupts that would wake it) has to move on without it. Once
-      // an interrupt is pending, step() wakes it from WAI.
-      if (cpu.stopped || (cpu.waiting && !cpu.irqPending && !cpu.nmiPending))
-        mmu.idle(target);
-      else
-        cpu.step();
+      int64_t until = target;
+      if (net) {
+        gsUthernet->tick(mmu.megaCycles());
+        if (mmu.ticks + 4 * 65 * 14 < target)
+          until = mmu.ticks + 4 * 65 * 14;
+      }
+      while (mmu.ticks < until) {
+        // A 65816 in WAI or STP makes no bus cycles, so the clock (and the
+        // interrupts that would wake it) has to move on without it. Once
+        // an interrupt is pending, step() wakes it from WAI.
+        if (cpu.stopped || (cpu.waiting && !cpu.irqPending && !cpu.nmiPending))
+          mmu.idle(until);
+        else
+          cpu.step();
+      }
     }
 
     g_speaker->maintainSpeaker(mmu.megaCycles(), 0);
@@ -806,6 +854,7 @@ int runIIgs(int argc, char *argv[], long debugPort, const char *title,
   gsShutdown();
   gsDisplay = NULL;
   gsHD32 = NULL;
+  gsMachine = NULL;
   delete display;   // and SDL_Quit
   return 0;
 }

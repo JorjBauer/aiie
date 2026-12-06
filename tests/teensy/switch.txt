@@ -1,0 +1,9 @@
+#* Switching machines: to the IIgs and back to the //e. Each switch saves
+#* everything and restarts the Teensy.
+send X gs
+reconnect within 40
+status machine=gs
+watch 10
+send X iie
+reconnect within 40
+status machine=iie

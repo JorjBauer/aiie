@@ -2,13 +2,15 @@
 #define __GSPREFS_H
 
 #include <stdint.h>
+#include <stddef.h>
+#include <string.h>
 
 // The IIgs's settings, kept in a file separate from the //e's. The
 // IIgs also has "battery RAM", which we also store separately.
 
 // The IIgs was announced September 15, 1986, so that's our magic number!
 #define GSPREFSMAGIC 0x09151986
-#define GSPREFSVERSION 2
+#define GSPREFSVERSION 3
 
 #define GSPREFS_PATH 255
 
@@ -28,6 +30,31 @@ typedef struct _gsprefs {
   // The BIOS's speed (SDL only), in steps of half the real machine's
   // speed like the //e's: 2 is 1x
   uint16_t speed;
+
+  // Version 3: the Uthernet II's slot (1-4), or 0 for none
+  uint8_t slotUthernet;
 } gsprefs_t;
+
+#define GSPREFS_V2_SIZE 1544
+static_assert(offsetof(gsprefs_t, slotUthernet) == GSPREFS_V2_SIZE,
+              "version 2's fields have to stay where they were");
+
+// Checks a prefs file that's been read into p. A version 2 file is
+// moved up to version 3, with no Uthernet.
+static inline bool gsPrefsValid(gsprefs_t *p, size_t got)
+{
+  if (got < GSPREFS_V2_SIZE || p->magic != GSPREFSMAGIC)
+    return false;
+  if (p->version == GSPREFSVERSION && p->prefsSize == sizeof(gsprefs_t) &&
+      got >= sizeof(gsprefs_t))
+    return true;
+  if (p->version == 2 && p->prefsSize == GSPREFS_V2_SIZE) {
+    memset((uint8_t *)p + GSPREFS_V2_SIZE, 0, sizeof(gsprefs_t) - GSPREFS_V2_SIZE);
+    p->version = GSPREFSVERSION;
+    p->prefsSize = sizeof(gsprefs_t);
+    return true;
+  }
+  return false;
+}
 
 #endif

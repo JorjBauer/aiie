@@ -34,7 +34,7 @@ AppleVM::AppleVM()
   mouse = new Mouse();
   mockingboard = new Mockingboard();
   soundspeech = new Mockingboard(true);
-  uthernet = new Uthernet2((AppleMMU *)mmu);
+  uthernet = new Uthernet2(mmu);
 
   // A stale or corrupt pref could name a slot that does not exist; coerce
   // that to off. (The mouse used to be slot 4 only; its ROM now works in

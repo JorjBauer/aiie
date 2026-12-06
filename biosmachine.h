@@ -67,6 +67,13 @@ class BIOSMachine {
 
   // The card or RamWorks settings changed (BIOS_CARDS)
   virtual void reassignSlots() {}
+
+  virtual uint8_t cardCount() { return 0; }
+  virtual const char *cardName(uint8_t c) { return ""; }
+  virtual uint8_t cardSlot(uint8_t c) { return 0; }
+  virtual bool cardSlotAllowed(uint8_t c, uint8_t slot) { return false; }
+  virtual void setCardSlot(uint8_t c, uint8_t slot) {}
+  virtual const char *cardHelp(uint8_t line) { return NULL; }
   // The display type changed (BIOS_DISPLAY)
   virtual void displayTypeChanged() {};
   // Drop into the machine's monitor (BIOS_ADVANCED)

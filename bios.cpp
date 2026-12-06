@@ -15,6 +15,7 @@
 #include <Bounce2.h>
 #include "teensy-paddles.h"
 #include "teensy-selfupdate.h"
+#include "teensy-hangwatch.h"
 #include "teensy-fwversion.h"
 #include "protocol.h"   // AIIE_ESP_PROTO_VERSION / AIIE_ESP_FW_* for the ESP fw check
 extern Bounce resetButtonDebouncer;
@@ -947,9 +948,43 @@ uint8_t BIOS::mainScreen(bool redraw, int key)
   return SCR_MAIN;
 }
 
+static void stepMachineCard(BIOSMachine *m, uint8_t c, int dir)
+{
+  int s = m->cardSlot(c);
+  for (int i = 0; i < 8; i++) {
+    s = (s + dir + 8) % 8;
+    if (m->cardSlotAllowed(c, (uint8_t)s)) {
+      m->setCardSlot(c, (uint8_t)s);
+      return;
+    }
+  }
+}
+
 void BIOS::drawCards()
 {
   char buf[24];
+
+  if (machine->cardCount()) {
+    clear(" CARDS ");
+    uint8_t n = machine->cardCount();
+    for (uint8_t i = 0; i < n; i++) {
+      uint8_t row = (uint8_t)(3 + i);
+      put(row, LCOL, machine->cardName(i), sel == i ? ST_INV : ST_NORMAL);
+      uint8_t s = machine->cardSlot(i);
+      if (s) {
+        snprintf(buf, sizeof(buf), "slot %d", s);
+        put(row, VCOL, buf, ST_NORMAL);
+      } else
+        put(row, VCOL, "not installed", ST_DIM);
+    }
+    const char *help;
+    for (uint8_t l = 0; (help = machine->cardHelp(l)) != NULL; l++)
+      put((uint8_t)(14 + l), 2, help, ST_DIM);
+    put(19, 2, "Up/Down move, L/R or Return set.", ST_DIM);
+    put(20, 2, "Esc returns.", ST_DIM);
+    g_display->flush();
+    return;
+  }
 
   clear(" CARDS ");
   for (int i = 0; i < NCARDROWS; i++) {
@@ -994,6 +1029,45 @@ void BIOS::drawCards()
 uint8_t BIOS::cardsScreen(bool redraw, int key)
 {
   bool paint = redraw;
+
+  if (machine->cardCount()) {
+    uint8_t n = machine->cardCount();
+    if (sel >= n)
+      sel = 0;
+    switch (key) {
+    case NOKEY:
+      break;
+    case PK_ESC:
+      return SCR_MAIN;
+    case PK_UARR:
+      sel = (uint8_t)(sel ? sel - 1 : n - 1);
+      paint = true;
+      break;
+    case PK_DARR:
+      sel = (uint8_t)((sel + 1) % n);
+      paint = true;
+      break;
+    case PK_LARR:
+    case '-':
+      stepMachineCard(machine, sel, -1);
+      paint = true;
+      break;
+    case PK_RARR:
+    case PK_RET:
+    case '+': case '=':
+      stepMachineCard(machine, sel, 1);
+      paint = true;
+      break;
+    default:
+      if (key >= '0' && key <= '9' && machine->cardSlotAllowed(sel, (uint8_t)(key - '0'))) {
+        machine->setCardSlot(sel, (uint8_t)(key - '0'));
+        paint = true;
+      }
+      break;
+    }
+    if (paint) drawCards();
+    return SCR_CARDS;
+  }
 
   switch (key) {
   case NOKEY:
@@ -1664,6 +1738,9 @@ uint8_t BIOS::advancedScreen(bool redraw, int key)
       // Since it doesn't come back, the machine saves its disks and
       // settings first.
       machine->saveEverything();
+      // The update blocks for longer than the hang watchdog timeout
+      // (-DAIIE_HANG_WATCH builds), so turn it off
+      hangWatchStop();
       teensySelfUpdateFromSD("/AIIE.HEX");
       paint = true;
       break;

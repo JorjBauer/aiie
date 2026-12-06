@@ -90,11 +90,10 @@ bool NixPrefs::readGSPrefs(gsprefs_t *readTo)
   FILE *f = fopen(path("-gs").c_str(), "r");
   if (!f)
     return false;
-  bool ok = fread(readTo, sizeof(gsprefs_t), 1, f) == 1;
+  memset(readTo, 0, sizeof(gsprefs_t));
+  size_t got = fread(readTo, 1, sizeof(gsprefs_t), f);
   fclose(f);
-  return ok && readTo->magic == GSPREFSMAGIC &&
-    readTo->prefsSize == sizeof(gsprefs_t) &&
-    readTo->version == GSPREFSVERSION;
+  return gsPrefsValid(readTo, got);
 }
 
 bool NixPrefs::writeGSPrefs(gsprefs_t *newPrefs)

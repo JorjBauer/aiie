@@ -18,6 +18,8 @@
 // (ESP link is Serial3, a built-in hardware UART - no extra include needed.)
 #include "teensy-uthernet2.h"
 #include "teensy-gs.h"
+#include "teensy-testconsole.h"
+#include "teensy-hangwatch.h"
 #include "biosmachine.h"
 
 //#define DEBUG_TIMING
@@ -236,6 +238,43 @@ static void onMouse(int dx, int dy, bool button)
   ((TeensyMouse *)g_mouse)->mouseButtonEvent(button);
 }
 
+#ifdef AIIE_TEST_CONSOLE
+FLASHMEM static void tcKeyDown(uint8_t k) { ((TeensyKeyboard *)g_keyboard)->pressedKey(k); }
+FLASHMEM static void tcKeyUp(uint8_t k) { ((TeensyKeyboard *)g_keyboard)->releasedKey(k); }
+FLASHMEM static void tcBiosKey(uint8_t k) { tcKeyDown(k); tcKeyUp(k); }
+
+FLASHMEM static char tcFold(uint8_t c)
+{
+  c &= 0x7F;
+  return (char)(c < 0x20 ? c + 0x40 : c);
+}
+
+FLASHMEM static uint8_t tcText(char out[24][80])
+{
+  static const DebugBank mainBank = { DBG_BANK_MAIN, 0, 1 };
+  static const DebugBank auxBank = { DBG_BANK_AUX, 0, 1 };
+  AppleMMU *mmu = (AppleMMU *)g_vm->getMMU();
+  uint16_t sw = mmu->videoSwitches();
+  bool col80 = sw & S_80COL;
+  uint16_t base = (!col80 && (sw & S_PAGE2) && !(sw & S_80STORE)) ? 0x800 : 0x400;
+  for (uint8_t r = 0; r < 24; r++) {
+    uint16_t row = base + 0x80 * (r & 7) + 0x28 * (r >> 3);
+    for (uint8_t i = 0; i < 40; i++) {
+      if (col80) {
+        out[r][i * 2] = tcFold(mmu->peek(row + i, auxBank));
+        out[r][i * 2 + 1] = tcFold(mmu->peek(row + i, mainBank));
+      } else
+        out[r][i] = tcFold(mmu->peek(row + i, mainBank));
+    }
+  }
+  return col80 ? 80 : 40;
+}
+
+FLASHMEM static double tcSeconds() { return g_cpu->cycles / 1023000.0; }
+FLASHMEM static float tcBattery() { return batteryVolts; }
+static TestConsoleHooks tcHooks;
+#endif
+
 // Pump the input devices once, for blocking loops (e.g. the firmware-update
 // confirmation) that would otherwise starve the USB host of Task() calls and
 // never see a keypress. Mirrors what the main loop does each pass.
@@ -279,6 +318,12 @@ static HardwareSerial &espLink = Serial3;
 void bringUpUthernet()
 {
   if (g_uthernet || !g_slotUthernet) return;
+  bringUpUthernetLink();
+}
+
+FLASHMEM void bringUpUthernetLink()
+{
+  if (g_uthernet) return;
   println(" uthernet");
   espLink.begin(230400);
   // Enlarge the Serial3 receive buffer to hold a full ESP reply frame (~1.6KB).
@@ -302,9 +347,53 @@ void bringUpUthernet()
   g_uthernet->begin();  // joins the AP if credentials were set
 }
 
+// The Teensy core's MPU map gives FlexSPI2 (the PSRAM) a 32MB region
+// of ordinary cacheable memory at $70000000, regardless of how much
+// PSRAM is fitted. The Cortex-M7 reads ahead speculatively from
+// cacheable memory, using whatever address is in a register, even for
+// a load that never runs. If a register holds a number that happens
+// to land past the end of the PSRAM, that read reaches an empty
+// chip's space, and FlexSPI2 holds the bus until its timeout: about
+// 2^30 cycles with the core's settings. Nothing faults; the Teensy
+// just stops. This happened in the IIgs build when its master clock
+// count passed $71000000 * (132.4 emulated seconds) on a board with
+// 16MB fitted.
+//
+// So the part of the region with nothing behind it has to be marked
+// no-access. The M7 never reads ahead from a no-access region, and a
+// real access there faults (with a CrashReport) instead of hanging.
+extern "C" uint8_t external_psram_size;   // in MB; the core's startup.c
+
+FLASHMEM static void fenceEmptyPsram()
+{
+  uint32_t mb = external_psram_size;
+  // MPU regions 14 and 15 (the core uses fewer than 12); each has to be a
+  // power of 2 in size, on a boundary of its size. Two are enough for
+  // PSRAM in 8MB chips (0, 8, 16, or 24MB fitted).
+  int region = 15;
+  for (uint32_t at = mb; at < 32 && region >= 14;) {
+    uint32_t size = 1;
+    while (!(at & size) && at + size * 2 <= 32)
+      size *= 2;
+    // size is now the largest power of 2 (in MB) that starts at "at"
+    uint32_t log2 = 20;
+    for (uint32_t s = size; s > 1; s >>= 1)
+      log2++;
+    SCB_MPU_RBAR = (0x70000000 + (at << 20)) | SCB_MPU_RBAR_REGION(region) | SCB_MPU_RBAR_VALID;
+    SCB_MPU_RASR = SCB_MPU_RASR_TEX(0) | SCB_MPU_RASR_AP(0) | SCB_MPU_RASR_XN |
+      SCB_MPU_RASR_SIZE(log2 - 1) | SCB_MPU_RASR_ENABLE;
+    at += size;
+    region--;
+  }
+  asm volatile("dsb\n isb");
+}
+
 // FLASHMEM: it runs once, and RAM1 is short of room...
 FLASHMEM void setup()
 {
+  hangWatchBoot();   // before anything clears the breadcrumbs (-DAIIE_HANG_WATCH only)
+  fenceEmptyPsram();
+
   // Serial.begin() on Teensy does NOT bring up the USB serial port (that happens
   // automatically at startup) and it ignores the baud -- its ONLY effect is a
   // busy-wait of up to 2 seconds for the host to OPEN the virtual port. Skipping
@@ -394,8 +483,10 @@ FLASHMEM void setup()
       resetButtonDebouncer.attach(RESETPIN);
       resetButtonDebouncer.interval(5); // ms
       const char *why = gsSetup();
-      if (!why)
+      if (!why) {
+        hangWatchStart();
         return;
+      }
       print("can't start the IIgs: ");
       println(why);
     }
@@ -458,6 +549,17 @@ FLASHMEM void setup()
   g_vm = new AppleVM();
   bios.setMachine((AppleVM *)g_vm);
   ((AppleVM *)g_vm)->setSaver(writePrefs);
+#ifdef AIIE_TEST_CONSOLE
+  tcHooks.machine = "iie";
+  tcHooks.keyDown = tcKeyDown;
+  tcHooks.keyUp = tcKeyUp;
+  tcHooks.biosKey = tcBiosKey;
+  tcHooks.textScreen = tcText;
+  tcHooks.seconds = tcSeconds;
+  tcHooks.battery = tcBattery;
+  tcHooks.bios = (AppleVM *)g_vm;
+  testConsoleSetHooks(&tcHooks);
+#endif
   if (gsCanRun())
     bios.setSwitcher(g_machineSwitcher);
 
@@ -511,6 +613,8 @@ FLASHMEM void setup()
 
   println("free-running");
   Serial.flush();
+
+  hangWatchStart();
 }
 
 // FIXME: move these memory-related functions elsewhere...
@@ -796,10 +900,13 @@ void runCPU(uint32_t now)
 
 void loop()
 {
+  hangWatchFeed();     // only in -DAIIE_HANG_WATCH builds
+  testConsolePoll();   // only in -DAIIE_TEST_CONSOLE builds
   if (g_runMachine == MACHINE_IIGS) {
     gsLoop();
     return;
   }
+  hangCrumb(HW_PHASE, HWP_IIE_LOOP);
 
   static uint32_t readingBattery = 0; // set to millis() + a settle time constant when we start reading
   static uint32_t nextReadBattery = micros() + BATTERYPERIOD;

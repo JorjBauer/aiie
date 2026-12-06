@@ -61,7 +61,7 @@ TEENSY_SDIMAGE ?= AIIE.HEX
 # board in bootloader mode (you may need to press the button on the Teensy).
 PORT          ?=
 
-.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gs35 test-gs525 test-gstext test-gsvideo test-gssmall test-gskbd test-gsdoc test-gsirq test-gsrtc test-iwm
+.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gs35 test-gs525 test-gstext test-gsvideo test-gssmall test-gskbd test-gsdoc test-gsirq test-gsuthernet test-gsrtc test-iwm
 .PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage teensy-gsbench teensy-gsbench-upload gsrom
 
 all:
@@ -78,7 +78,9 @@ sdl: roms gsrom $(COMMONOBJS) $(SDLOBJS) $(GSOBJS)
 # Optional extra compiler flags, e.g. diagnostics:
 #   make teensy-install TEENSY_EXTRA_FLAGS=-DDEBUG_FlexSerial
 TEENSY_EXTRA_FLAGS ?=
-TEENSY_EXTRA := $(if $(TEENSY_EXTRA_FLAGS),--build-property compiler.cpp.extra_flags=$(TEENSY_EXTRA_FLAGS),)
+# The Teensy core's recipes don't use compiler.cpp.extra_flags, so they
+# go in build.flags.dep (just -MMD on the Teensy 4.1)
+TEENSY_EXTRA := $(if $(TEENSY_EXTRA_FLAGS),--build-property "build.flags.dep=-MMD $(TEENSY_EXTRA_FLAGS)",)
 
 # Compile the Teensy firmware. ROM headers (built by 'roms') are symlinked
 # into the sketch folder, so they must exist before arduino-cli runs.
@@ -389,6 +391,17 @@ tests/test-gsirq: $(GSIRQTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h 
 
 test-gsirq: tests/test-gsirq
 	./tests/test-gsirq
+
+# The Uthernet II for the IIgs
+GSU2TEST_SRCS = tests/test-gsuthernet.cpp apple/uthernet2.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp \
+                iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
+                cpu816.cpp iigs/gsglobals.cpp
+
+tests/test-gsuthernet: $(GSU2TEST_SRCS) cpu816.h iigs/gsmmu.h apple/uthernet2.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSU2TEST_SRCS) -o tests/test-gsuthernet
+
+test-gsuthernet: tests/test-gsuthernet
+	./tests/test-gsuthernet
 
 GSRTCTEST_SRCS = tests/test-gsrtc.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
                  iigs/gsglobals.cpp

@@ -1,0 +1,4 @@
+#* The IIgs: five minutes of watching the emulated clock, which fails if
+#* it stops (the stalls seen on the r9 board)
+status machine=gs
+watch 300

@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #define assert(x)
 #else
+#define FLASHMEM
 #include <stdio.h>
 #include <unistd.h>
 #include <assert.h>
@@ -433,7 +434,7 @@ uint8_t AppleMMU::readDirect(uint16_t address, uint8_t fromPage)
 // RAM there). A side-effect-free twin of the page tables read() and
 // write() use, with the extra dimensions (which aux bank, which language
 // card bank) that the CPU's current switches would otherwise pick.
-bool AppleMMU::debugLocate(uint16_t address, const DebugBank &bank,
+FLASHMEM bool AppleMMU::debugLocate(uint16_t address, const DebugBank &bank,
 			   bool forWrite, uint8_t **ramworks, uint32_t *ramAddr)
 {
   uint8_t hi = address >> 8;
@@ -485,7 +486,7 @@ bool AppleMMU::debugLocate(uint16_t address, const DebugBank &bank,
   return true;
 }
 
-uint8_t AppleMMU::peek(uint16_t address, const DebugBank &bank)
+FLASHMEM uint8_t AppleMMU::peek(uint16_t address, const DebugBank &bank)
 {
   if ((address >> 8) == 0xC0) {
     uint8_t lo = address & 0xFF;
@@ -526,7 +527,7 @@ uint8_t AppleMMU::peek(uint16_t address, const DebugBank &bank)
   return rw ? *rw : g_ram.readByte(ra);
 }
 
-void AppleMMU::poke(uint16_t address, uint8_t v, const DebugBank &bank)
+FLASHMEM void AppleMMU::poke(uint16_t address, uint8_t v, const DebugBank &bank)
 {
   if ((address >> 8) == 0xC0) return;
   if (bank.kind == DBG_BANK_CPU && !intcxrom &&
