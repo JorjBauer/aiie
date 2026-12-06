@@ -27,6 +27,7 @@ AppleVM::AppleVM()
 
   keyboard = new AppleKeyboard((AppleMMU *)mmu);
 
+  saver = NULL;
   disk6 = new DiskII((AppleMMU *)mmu);
   parallel = new ParallelCard();
   hd32 = new HD32((AppleMMU *)mmu);
@@ -205,6 +206,14 @@ void AppleVM::busReset()
     Slot *card = ((AppleMMU *)mmu)->slots[i];
     if (card) card->busReset();
   }
+}
+
+void AppleVM::saveEverything()
+{
+  disk6->flushAll();
+  g_filemanager->flush();
+  if (saver)
+    saver();
 }
 
 void AppleVM::Monitor()

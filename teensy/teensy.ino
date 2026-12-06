@@ -457,6 +457,7 @@ FLASHMEM void setup()
   Serial.flush();
   g_vm = new AppleVM();
   bios.setMachine((AppleVM *)g_vm);
+  ((AppleVM *)g_vm)->setSaver(writePrefs);
   if (gsCanRun())
     bios.setSwitcher(g_machineSwitcher);
 
@@ -842,7 +843,7 @@ void loop()
     wasBios = true;
   } else {
     if (wasBios) {
-      // bios has just exited — do all cleanup before the CPU runs.
+      // bios has just exited - do all cleanup before the CPU runs.
       g_display->clrScr(0x0010);
       g_display->drawString(M_SELECTED, 80, 100, "Resuming...");
       g_display->flush();

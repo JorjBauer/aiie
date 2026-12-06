@@ -60,12 +60,16 @@ class AppleVM : public VM, public BIOSMachine {
   virtual void coldReboot();
   virtual void displayTypeChanged();
 
+  void setSaver(void (*saver)()) { this->saver = saver; }
+  virtual void saveEverything();
+
   DiskII *disk6;
   HD32 *hd32;
   Mockingboard *mockingboard;
   Mockingboard *soundspeech;   // a Sound/Speech I, if one is installed
  protected:
   VMKeyboard *keyboard;
+  void (*saver)();
   ParallelCard *parallel;
   Mouse *mouse;
   Uthernet2 *uthernet;
