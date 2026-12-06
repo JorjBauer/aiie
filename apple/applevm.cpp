@@ -171,7 +171,9 @@ void AppleVM::cpuMaintenance(int64_t cycles)
   if (mouse) mouse->maintainMouse(cycles);
   if (mockingboard) mockingboard->update(cycles);
   if (soundspeech) soundspeech->update(cycles);
-  if (uthernet) uthernet->tick(cycles);
+  // Don't poll networking if the card's not installed - it eats up
+  // time in the critical path for CPU timing
+  if (uthernet && g_slotUthernet) uthernet->tick(cycles);
   g_speaker->maintainSpeaker(cycles, 0);
 }
 
