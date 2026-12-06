@@ -25,8 +25,12 @@ class BIOSMachine;
 //   E <drive>       eject that drive
 //   R               warm reset (Control-Reset)
 //   C               cold reboot
+//   C e             cold reboot, ejecting the disks 
+//   N [host|join]   the network: the ESP-01 link, its Wi-Fi, and its counts
+//                   (optional DNS host lookup via ESP; or a Wi-Fi join with 
+//                   the saved network name and password)
 //   X iie|gs        switch machines (the Teensy restarts)
-//   D               the drives, and the image in each
+//   D               the drives, their slots, and their images
 //   W <ms>          stall the main loop that long (to check the hang watch)
 //   H               why the Teensy last reset, and the breadcrumbs from
 //                   before it (with -DAIIE_HANG_WATCH; see teensy-hangwatch.h)

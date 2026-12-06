@@ -1364,8 +1364,10 @@ void BIOS::drawNetwork()
 
   // --- the emulated card (both platforms) ---
   put(y, LCOL, "Uthernet II card", sel == F_SLOT ? ST_INV : ST_NORMAL);
-  if (g_slotUthernet) {
-    snprintf(buf, sizeof(buf), "slot %d", g_slotUthernet);
+  int netCard = machine->networkCard();
+  uint8_t netSlot = netCard >= 0 ? machine->cardSlot((uint8_t)netCard) : g_slotUthernet;
+  if (netSlot) {
+    snprintf(buf, sizeof(buf), "slot %d", netSlot);
     put(y, VCOL, buf, ST_NORMAL);
   } else
     put(y, VCOL, "not installed", ST_DIM);
@@ -1534,13 +1536,24 @@ uint8_t BIOS::networkScreen(bool redraw, int key)
     // Assign the Uthernet card's slot here (same effect as the Cards menu): a
     // digit picks a slot directly, +/= steps forward, - steps back, 0 disables.
     int step = 0;
+    int netCard = machine->networkCard();
     if (key >= '0' && key <= '9') {
-      if (placeCard(NCARDS - 1, (uint8_t)(key - '0'))) paint = true;
+      uint8_t slot = (uint8_t)(key - '0');
+      if (netCard >= 0) {
+        if (machine->cardSlotAllowed((uint8_t)netCard, slot)) {
+          machine->setCardSlot((uint8_t)netCard, slot);
+          paint = true;
+        }
+      } else if (placeCard(NCARDS - 1, slot))
+        paint = true;
     }
     else if (key == PK_RARR || key == '+' || key == '=') step = 1;
     else if (key == PK_LARR || key == '-')               step = -1;
     if (step) {
-      stepCard(NCARDS - 1, step);
+      if (netCard >= 0)
+        stepMachineCard(machine, (uint8_t)netCard, step);
+      else
+        stepCard(NCARDS - 1, step);
       paint = true;
     }
   }

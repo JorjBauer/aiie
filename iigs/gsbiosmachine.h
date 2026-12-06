@@ -44,6 +44,7 @@ class GSBIOSMachine : public BIOSMachine {
   virtual bool cardSlotAllowed(uint8_t c, uint8_t slot) { return slot <= 4; }
   virtual void setCardSlot(uint8_t c, uint8_t slot);
   virtual const char *cardHelp(uint8_t line);
+  virtual int networkCard() { return u2 ? 0 : -1; }
 
   // The front end's own saving (its disks, settings, and battery RAM
   // files), for saveEverything()

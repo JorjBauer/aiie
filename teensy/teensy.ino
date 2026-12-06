@@ -90,17 +90,21 @@ volatile uint16_t currentBatteryReading = 0;
 volatile uint16_t currentBatteryCount = 0;
 volatile uint16_t currentBatterySum = 0;
 
-#define BATTERYMIN 100
+// In practice the r9 is out of power at 3.58V under load (the boost
+// and the ESP-01 sag the cell), so that's our calibrated "empty":
+// 3.58 / 2 / 3.3 * 256 = 139
+#define BATTERYMIN 139
 #define BATTERYMAX 160
 
 // The battery's voltage from the last reading (or 0 before we've read
 // it), and where the low battery warning starts. The boost module
-// holds the Teensy's VIN at 5V, so this is about the cell: a lithium
-// cell has roughly 15% to 20% left at 3.5V (read under load), which
-// leaves time to save and shut down. teensy-gs.cpp warns at the same
+// holds the Teensy's VIN at 5V, so this is about the cell.
+// In practice the r9 runs out at 3.58V (read under load), so the
+// warning starts at 3.65V, which leaves time to save and shut down.
+// teensy-gs.cpp warns at the same level.
 // voltage.
 static float batteryVolts = 0;
-#define BATTERY_LOW_VOLTS 3.50f
+#define BATTERY_LOW_VOLTS 3.65f
 // how often should we read the battery level?
 #define BATTERYPERIOD (60 * 100000)
 

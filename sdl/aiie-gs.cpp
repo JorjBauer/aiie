@@ -316,6 +316,8 @@ static void openBIOS()
 
 // Restore state from before openBIOS() was called. Real-time clock is
 // restarted so we don't race to make up for time spent in the BIOS.
+static void saveNetworkSettings();
+
 static void closeBIOS(Uint64 &start, int64_t &frames)
 {
   g_biosInterrupt = false;
@@ -324,6 +326,7 @@ static void closeBIOS(Uint64 &start, int64_t &frames)
   mmu.adb.keyUp();
   mmu.adb.setModifiers(modifiersFor(SDL_GetModState()));
   g_speaker->reset();
+  saveNetworkSettings();
   start = SDL_GetPerformanceCounter();
   frames = 0;
 }
@@ -529,6 +532,24 @@ static void readNetworkSettings()
     strncpy(g_natSubnet, p.natSubnet, sizeof(g_natSubnet) - 1);
     g_natSubnet[sizeof(g_natSubnet) - 1] = 0;
   }
+}
+
+static void saveNetworkSettings()
+{
+  NixPrefs np;
+  prefs_t p;
+  if (!np.readPrefs(&p))
+    return;
+  if (p.version >= 12 && !strcmp(p.natFwd, g_natFwd) && !strcmp(p.natSubnet, g_natSubnet) &&
+      p.natPortOffset == g_natPortOffset)
+    return;
+  strncpy(p.natFwd, g_natFwd, sizeof(p.natFwd) - 1);
+  p.natFwd[sizeof(p.natFwd) - 1] = 0;
+  strncpy(p.natSubnet, g_natSubnet, sizeof(p.natSubnet) - 1);
+  p.natSubnet[sizeof(p.natSubnet) - 1] = 0;
+  p.natPortOffset = g_natPortOffset;
+  p.version = PREFSVERSION;
+  np.writePrefs(&p);
 }
 static bool gsRunning = false;
 

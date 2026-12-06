@@ -447,6 +447,30 @@ FLASHMEM static void savePaddleInversion()
   }
 }
 
+// The network settings (the Wi-Fi, the NAT's subnet, and the forwarded
+// ports) live in the //e's prefs, which both machines use; the IIgs's
+// BIOS Network screen edits them same as the //e's
+FLASHMEM static void saveNetworkSettings()
+{
+  TeensyPrefs tp;
+  prefs_t p;
+  if (!tp.readPrefs(&p))
+    return;
+  if (p.version >= 12 && !strcmp(p.wifiSSID, g_wifiSSID) && !strcmp(p.wifiPass, g_wifiPass) &&
+      !strcmp(p.natFwd, g_natFwd) && !strcmp(p.natSubnet, g_natSubnet))
+    return;
+  strncpy(p.wifiSSID, g_wifiSSID, sizeof(p.wifiSSID) - 1);
+  p.wifiSSID[sizeof(p.wifiSSID) - 1] = 0;
+  strncpy(p.wifiPass, g_wifiPass, sizeof(p.wifiPass) - 1);
+  p.wifiPass[sizeof(p.wifiPass) - 1] = 0;
+  strncpy(p.natFwd, g_natFwd, sizeof(p.natFwd) - 1);
+  p.natFwd[sizeof(p.natFwd) - 1] = 0;
+  strncpy(p.natSubnet, g_natSubnet, sizeof(p.natSubnet) - 1);
+  p.natSubnet[sizeof(p.natSubnet) - 1] = 0;
+  p.version = PREFSVERSION;
+  tp.writePrefs(&p);
+}
+
 FLASHMEM static void saveAll()
 {
   if (!mmu->iwm.flush())
@@ -585,8 +609,8 @@ static uint16_t *strip = NULL;   // STRIP_H rows of GS_FRAME_W
 
 #define BATTERY_LEVEL_PIN 20
 #define BATTERY_SELECT_PIN 21
-#define BATTERY_EMPTY 3.30f
-#define BATTERY_LOW 3.50f
+#define BATTERY_EMPTY 3.58f   // the r9 starts flaking out around 3.57v
+#define BATTERY_LOW 3.65f
 #define BATTERY_FULL 4.15f
 enum { BAT_IDLE, BAT_SETTLING, BAT_READING };
 static uint8_t batteryState = BAT_IDLE;
@@ -862,6 +886,7 @@ FLASHMEM static void closeBIOS()
   g_speaker->begin();   // the volume may have changed
   saveAll();
   savePaddleInversion();
+  saveNetworkSettings();
   restartTiming();
 }
 

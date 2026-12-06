@@ -11,6 +11,7 @@
 #include "biosmachine.h"
 #include "physicalkeyboard.h"
 #include "globals.h"
+#include "uthernet2interface.h"
 
 extern const char *g_fwVersion;
 
@@ -109,6 +110,22 @@ FLASHMEM static uint16_t queueKeys(const char *s, bool bios)
   return n;
 }
 
+// Drops BIOS keys still queued from a BIOS session that has ended.
+FLASHMEM static uint16_t dropBiosKeys()
+{
+  uint16_t kept = keyTail, dropped = 0;
+  for (uint16_t i = keyTail; i != keyHead; i = (uint16_t)((i + 1) % KEYQ)) {
+    if (keyq[i].bios) {
+      dropped++;
+      continue;
+    }
+    keyq[kept] = keyq[i];
+    kept = (uint16_t)((kept + 1) % KEYQ);
+  }
+  keyHead = kept;
+  return dropped;
+}
+
 // Sends the next key when it's time
 FLASHMEM static void sendKeys()
 {
@@ -171,12 +188,17 @@ FLASHMEM static void doCommand(char *cmd)
   case 'K':
   case 'B': {
     bool bios = (cmd[0] == 'B');
+    uint16_t stale = 0;
     if (bios && !g_biosInterrupt) {
+      stale = dropBiosKeys();
       g_biosInterrupt = true;
       nextKeyAt = millis() + BIOS_OPEN_MS;
     }
     uint16_t n = queueKeys(args, bios);
-    reply("OK queued %u, %u waiting", n, queued());
+    if (stale)
+      reply("OK queued %u, %u waiting (dropped %u BIOS keys left from before)", n, queued(), stale);
+    else
+      reply("OK queued %u, %u waiting", n, queued());
     return;
   }
   case 'T':
@@ -198,8 +220,18 @@ FLASHMEM static void doCommand(char *cmd)
       reply("ERR usage: I <drive 0-%d> <path>", hooks->bios->driveCount() - 1);
       return;
     }
+    // The machine ejects the old image before it tries the new one, so a
+    // failed mount would leave the drive empty. Keep the old image info
+    // so we can re-insert it if needed.
+    DMAMEM static char was[256];
+    const char *old = hooks->bios->driveImage((uint8_t)d);
+    strncpy(was, old ? old : "", sizeof(was) - 1);
+    was[sizeof(was) - 1] = 0;
     if (!hooks->bios->driveInsert((uint8_t)d, path, !g_biosInterrupt)) {
-      reply("ERR drive %ld won't take %s", d, path);
+      if (was[0] && !hooks->bios->driveInsert((uint8_t)d, was, !g_biosInterrupt))
+        reply("ERR drive %ld won't take %s, and %s didn't go back in", d, path, was);
+      else
+        reply("ERR drive %ld won't take %s%s", d, path, was[0] ? " (the old image is back)" : "");
       return;
     }
     reply("OK");
@@ -219,10 +251,27 @@ FLASHMEM static void doCommand(char *cmd)
     hooks->bios->warmReset();
     reply("OK");
     return;
-  case 'C':
+  case 'C': {
+    // The machine's coldReboot() ejects the disks (the BIOS's "Reboot and
+    // eject disks"). Plain C is the BIOS's "Reboot": the disks go back in
+    // afterward. C e ejects.
+    DMAMEM static char names[8][256];
+    bool eject = (args[0] == 'e');
+    uint8_t n = hooks->bios->driveCount();
+    if (n > 8)
+      n = 8;
+    for (uint8_t d = 0; d < n; d++) {
+      const char *img = eject ? NULL : hooks->bios->driveImage(d);
+      strncpy(names[d], img ? img : "", sizeof(names[d]) - 1);
+      names[d][sizeof(names[d]) - 1] = 0;
+    }
     hooks->bios->coldReboot();
+    for (uint8_t d = 0; d < n; d++)
+      if (names[d][0])
+        hooks->bios->driveInsert(d, names[d], !g_biosInterrupt);
     reply("OK");
     return;
+  }
   case 'X': {
     uint8_t m;
     if (!strcmp(args, "iie")) m = MACHINE_IIE;
@@ -245,6 +294,20 @@ FLASHMEM static void doCommand(char *cmd)
     for (uint8_t d = 0; d < hooks->bios->driveCount(); d++) {
       const char *img = hooks->bios->driveImage(d);
       reply("D %u %s: %s", d, hooks->bios->driveLabel(d), (img && *img) ? img : "(empty)");
+    }
+    if (!strcmp(hooks->machine, "iie")) {
+      // The //e keeps its cards' slots in globals (0 == not installed)
+      reply("D slots: Disk II %u, hard drive %u, Uthernet II %u, mouse %u, "
+            "Mockingboard %u, Sound/Speech %u, parallel %u",
+            g_slotDiskII, g_slotHD32, g_slotUthernet, g_slotMouse, g_slotMockingboard,
+            g_slotSoundSpeech, g_slotParallel);
+    }
+    for (uint8_t c = 0; c < hooks->bios->cardCount(); c++) {
+      uint8_t slot = hooks->bios->cardSlot(c);
+      if (slot)
+        reply("D card %s: slot %u", hooks->bios->cardName(c), slot);
+      else
+        reply("D card %s: not installed", hooks->bios->cardName(c));
     }
     reply("OK");
     return;
@@ -274,6 +337,43 @@ FLASHMEM static void doCommand(char *cmd)
         ;
     }
     reply("ERR usage: F 1 (fault) or F 2 (interrupts off, spin)");
+    return;
+  }
+  case 'N': {
+    // The network: the ESP-01 link, its Wi-Fi, and the link's counts.
+    // N <host> exercises DNS through the ESP.
+    if (!g_uthernet) {
+      reply("N no network (no Uthernet II in a slot, or no ESP link)");
+      reply("OK");
+      return;
+    }
+    // Check for credentials
+    reply("N saved Wi-Fi: network name %u characters, password %u characters",
+          (unsigned)strlen(g_wifiSSID), (unsigned)strlen(g_wifiPass));
+    if (!strcmp(args, "join")) {
+      g_uthernet->wifiJoin(g_wifiSSID, g_wifiPass);
+      reply("N join sent");
+      args = (char *)"";
+    }
+    uint8_t ip[4];
+    int w = g_uthernet->wifiStatus(ip);
+    reply("N link %s; Wi-Fi %s %u.%u.%u.%u", g_uthernet->linkReady() ? "up" : "down",
+          w == 2 ? "joined" : w == 1 ? "not joined" : "unknown (the ESP isn't answering)",
+          ip[0], ip[1], ip[2], ip[3]);
+    uint8_t proto = 0, major = 0, minor = 0;
+    if (g_uthernet->espInfo(proto, major, minor))
+      reply("N ESP firmware %u.%u, protocol %u", major, minor, proto);
+    reply("N frames sent %lu, received %lu; CRC errors %lu, retries %lu, timeouts %lu",
+          (unsigned long)g_uthernet->statFramesSent(), (unsigned long)g_uthernet->statFramesReceived(),
+          (unsigned long)g_uthernet->statCrcErrors(), (unsigned long)g_uthernet->statRetries(),
+          (unsigned long)g_uthernet->statTimeouts());
+    if (args[0]) {
+      if (g_uthernet->resolveName(args, ip))
+        reply("N %s is %u.%u.%u.%u", args, ip[0], ip[1], ip[2], ip[3]);
+      else
+        reply("N %s didn't resolve", args);
+    }
+    reply("OK");
     return;
   }
   case 'H':

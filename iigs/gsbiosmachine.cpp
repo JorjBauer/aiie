@@ -23,6 +23,8 @@ FLASHMEM bool GSBIOSMachine::hasFeature(uint8_t f)
 #endif
   if (f == BIOS_CARDS)
     return cardCount() > 0;
+  if (f == BIOS_NETWORK)
+    return u2 != NULL;
   return f == BIOS_PADDLES && g_paddles != NULL;
 }
 
