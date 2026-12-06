@@ -76,6 +76,8 @@ class Disk35 {
   uint8_t cylinder;
   uint8_t head;
   bool motorOn;
+  // write tracking so we can find idle times and flush
+  uint32_t writes;
   bool stepOut;       // the step direction is toward cylinder 0
   bool switched;      // a disk went in since the host last cleared this
 

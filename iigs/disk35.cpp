@@ -76,6 +76,7 @@ Disk35::Disk35()
   cylinder = 0;
   head = 0;
   motorOn = false;
+  writes = 0;
   stepOut = false;
   switched = false;
   unhandled = NULL;
@@ -211,7 +212,7 @@ bool Disk35::flush()
     }
   }
 
-  bool ok = true;
+  bool ok = true, wrote = false;
   for (uint32_t b = 0; b < imageSize / 512; b++) {
     if (!blockDirty[b])
       continue;
@@ -220,8 +221,10 @@ bool Disk35::flush()
         g_filemanager->write(fd, image + b * 512, 512) != 512)
       ok = false;
     blockDirty[b] = false;
+    wrote = true;
   }
-  g_filemanager->flush();
+  if (wrote)
+    g_filemanager->flush();
   return ok;
 }
 
@@ -372,6 +375,7 @@ void Disk35::writeBit(int64_t cell, uint8_t bit)
   else
     t->bits[pos >> 3] &= ~mask;
   t->dirty = true;
+  writes++;
 }
 
 // Three bytes at a time are four 6-bit values: the top two bits of

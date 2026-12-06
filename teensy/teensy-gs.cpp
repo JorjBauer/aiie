@@ -422,12 +422,19 @@ static void saveBram()
 }
 
 // The 3.5" disks only write back to their images on flush(), so we
-// flush a drive when the motor stops.
-static void flushIdle35()
+// flush a drive when the motor stops. The IIgs does that in ROM from
+// its interrupt heartbeat... but a ProDOS 8 program with interrupts
+// off will never spin down, so it will never idle, so we never
+// flush...
+static void flushQuiet35()
 {
-  for (int i = 0; i < 2; i++)
-    if (!mmu->iwm.drive35[i].motorOn && !mmu->iwm.drive35[i].flush())
+  static uint32_t lastWrites[2];
+  for (int i = 0; i < 2; i++) {
+    Disk35 &d = mmu->iwm.drive35[i];
+    if ((!d.motorOn || d.writes == lastWrites[i]) && !d.flush())
       Serial.println("IIgs: couldn't write a 3.5\" disk image");
+    lastWrites[i] = d.writes;
+  }
 }
 
 // (FLASHMEM: the cold paths run from flash, to keep RAM1's code under
@@ -1021,7 +1028,8 @@ void gsLoop()
   hangCrumb(HW_PHASE, HWP_GS_SAVE);
   // Save what's changed every couple seconds (about 120 frames)
   if (!(frames % 120)) {
-    flushIdle35();
+    flushQuiet35();
+    hd32->maintenance(mmu->megaCycles());
     saveBram();
     savePrefs();
   }

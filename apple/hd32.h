@@ -81,6 +81,11 @@ class HD32 : public Slot {
   // spell (0 means not lit).
   int64_t activityUntil[2];
 
+  // periodic flushes to prevent flushed, unwritten writes
+  bool unflushed;
+  uint32_t writes, writesAtCheck;
+  int64_t nextFlushCheck;
+
   // One block of read cache. Keyed on the drive as well as the block number:
   // both drives have a block 5, and a swapped image has a new block 0.
   int32_t cachedBlockNum;   // -1 = nothing cached
