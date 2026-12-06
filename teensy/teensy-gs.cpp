@@ -324,6 +324,15 @@ static void handleKeys()
     else
       handleRelease((uint8_t)ev);
   }
+
+  static bool wasConnected = false;
+  static bool shown = false;
+  bool connected = usb.keyboardConnected();
+  bool caps = capsLock || (builtin && builtin->getCapsLock());
+  if (connected && (!wasConnected || caps != shown))
+    usb.setCapsLED(caps);
+  wasConnected = connected;
+  shown = caps;
 }
 
 static SdFat *sd()
