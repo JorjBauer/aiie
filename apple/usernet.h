@@ -162,6 +162,7 @@ class UserNet {
   bool     dbg;            // trace frames when AIIE_USERNET_DEBUG is set
   uint32_t isnCounter;     // hands out TCP initial sequence numbers
   uint16_t inbEphem;       // next synthetic client port for inbound connections
+  uint16_t acceptWait;     // tick()s until we look for new connections again
 
   UnFlow   flows[USERNET_FLOWS];
   UnFwd    fwds[USERNET_FWDS];

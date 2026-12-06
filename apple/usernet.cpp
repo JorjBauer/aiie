@@ -140,6 +140,7 @@ UserNet::UserNet(UnBackend *b, bool debug, const char *hostfwd,
   dbg = debug;
   dbgToHost = 0; dbgToApple = 0;   // cumulative; not cleared by reset()
   dbgLastState = 0; dbgLastWin = 0; dbgLastInflight = 0;
+  acceptWait = 0;
   reset();
   setupListeners(hostfwd); // host listeners persist across card resets
 }
@@ -723,8 +724,19 @@ void UserNet::serviceUdp(UnFlow *f) {
   if (nowSecs() - f->lastActive > UDP_IDLE_SECS) closeFlow(f);
 }
 
+// The card ticks us every 24 CPU cycles, and each look for a new
+// connection is a system call *per listener* (two, by default). At high
+// speed emulation, this was eating up significant wallclock time, so instead
+// this keeps track of how often it should look.
+#define ACCEPT_EVERY 256
+
 void UserNet::tick() {
-  acceptInbound();
+  if (acceptWait)
+    acceptWait--;
+  else {
+    acceptWait = ACCEPT_EVERY - 1;
+    acceptInbound();
+  }
   for (int i = 0; i < USERNET_FLOWS; i++) {
     UnFlow &f = flows[i];
     if (f.state == UN_FREE) continue;
