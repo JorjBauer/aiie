@@ -349,6 +349,9 @@ static struct timespec runCPU(struct timespec now)
 
   // Check if it's time to run - and if not, return how long it will be until we need to run
   struct timespec diff = tsSubtract(nextInstructionTime, now);
+  // At the fastest speed we never wait... just tell loop() to never sleep
+  if (g_speed >= SPEED_FASTEST)
+    diff.tv_sec = diff.tv_nsec = 0;
   if (diff.tv_sec > 0 || diff.tv_nsec > 0) {
     // The caller can decide to nanosleep(&diff, NULL)
     return diff;
@@ -806,12 +809,6 @@ int main(int argc, char *argv[])
 
   g_speaker = new SDLSpeaker();
   g_printer = new SDLPrinter();
-#ifdef __EMSCRIPTEN__
-  g_uthernet = NULL;
-#else
-  g_uthernet = new SDLUthernet2();
-#endif
-
   // create the filemanager - the interface to the host file system.
   g_filemanager = new NixFileManager();
   installWozHost();
@@ -839,7 +836,7 @@ int main(int argc, char *argv[])
       // v8+ stores speed in the 16-bit field (needed for >= 128x)
       uint32_t speedSteps = (p.version >= 8) ? p.speed16 : p.speed;
       if (speedSteps < 1) speedSteps = 2; // 1x
-      if (speedSteps > 512) speedSteps = 512; // 256x
+      if (speedSteps > C_FASTEST) speedSteps = C_FASTEST;
       g_speed = speedSteps * (1023000/2);
       if (p.version >= 6) {
         g_slotDiskII = p.slotDiskII;
@@ -883,8 +880,23 @@ int main(int argc, char *argv[])
 #ifdef __EMSCRIPTEN__
   if (!g_ramworksSize) g_ramworksSize = 3; // default RamWorks in the browser
 #endif
-  // Headless speed override for long batch runs: AIIE_SPEED=<steps> (2=1x, 512=256x).
-  if (getenv("AIIE_SPEED")) g_speed = (uint32_t)atoi(getenv("AIIE_SPEED")) * (1023000/2);
+  // Headless speed override for long batch runs: AIIE_SPEED=<steps>
+  if (getenv("AIIE_SPEED")) {
+    uint32_t steps = (uint32_t)atoi(getenv("AIIE_SPEED"));
+    if (steps < 1) steps = 2;
+    if (steps > C_FASTEST) steps = C_FASTEST;
+    g_speed = steps * (1023000/2);
+  }
+
+  // The host side of the network opens its port forwards and sets its
+  // subnet when it's instantiated, so it has to come after the prefs
+  // are read (it used to come first, and always started with the
+  // defaults)
+#ifdef __EMSCRIPTEN__
+  g_uthernet = NULL;
+#else
+  g_uthernet = new SDLUthernet2();
+#endif
 
   // Next create the virtual CPU. This needs the VM's MMU in order to run, but we don't have that yet.
   g_cpu = new Cpu();
@@ -988,7 +1000,7 @@ void readPrefs()
     // (needed for >= 128x)
     uint32_t speedSteps = (p.version >= 8) ? p.speed16 : p.speed;
     if (speedSteps < 1) speedSteps = 2; // 1x
-    if (speedSteps > 512) speedSteps = 512; // 256x
+    if (speedSteps > C_FASTEST) speedSteps = C_FASTEST;
     g_speed = speedSteps * (1023000/2);
 
     if (p.version >= 6) {

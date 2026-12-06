@@ -103,6 +103,13 @@ static void testVBL()
   io(0x47);
   check("VBL: a read of $C047 clears it too", !(io(0x46) & INT_VBL));
 
+  // System 6's loader: a VBL that lands just before INTEN goes off
+  // stays in INTFLAG, but stops holding the IRQ line
+  runTo(nextFrameLine(193));
+  setIO(0x41, 0);
+  check("VBL: INTEN off leaves the flag set", io(0x46) & INT_VBL);
+  check("VBL: but lets go of the IRQ line", !mmu.irqSources());
+
   setIO(0x41, 0);
   io(0x47);
 }

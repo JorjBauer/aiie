@@ -70,6 +70,15 @@ extern bool g_cycleBeacon;
 // time-compressed >= 128:1, which is unlistenable, and generating it
 // costs CPU that we'd rather spend on emulation.
 #define AUDIO_MUTE_SPEED (1023000*128)
+
+// The BIOS's "Flat out" speed. It's stored as 128x but the front ends
+// don't wait at all, so it's as fast as the host can go. Used to have a
+// 128x and 256x but it turns out those were optimistic and unobtanium.
+#define SPEED_FASTEST (1023000*128)
+
+// Steps of half the real machine's speed (2 is 1x) - this is "flat out"
+#define C_FASTEST (SPEED_FASTEST / (1023000/2))
+
 extern bool g_invertPaddleX;
 extern bool g_invertPaddleY;
 

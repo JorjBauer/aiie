@@ -45,9 +45,9 @@
 // startup and write it back when the emulator quits. If the file is
 // missing or isn't 256 bytes, we start with ROM 3's defaults.
 //
-// The rest of the IIgs's settings (the ROM, the volume, the window
-// size, and the disks) are kept in ~/.aiie-gs the same way, and
-// anything on the command line overrides them.
+// The rest of the IIgs's settings (the volume, the BIOS's speed, the
+// window size, and the disks) are kept in ~/.aiie-gs and anything on
+// the command line overrides them.
 //
 // The debug socket (-p) answers Q, P, and B. Its other commands are
 // only for the //e for now.
@@ -521,6 +521,7 @@ static void gsShutdown()
   gsprefs_t p;
   memset(&p, 0, sizeof(p));
   p.volume = g_volume;
+  p.speed = (uint16_t)(g_speed / (1023000 / 2));
   if (gsDisplay) {
     int w, h;
     SDL_GetWindowSize(gsDisplay->getWindow(), &w, &h);
@@ -598,6 +599,12 @@ int runIIgs(int argc, char *argv[], long debugPort, const char *title,
   g_slotHD32 = 7;
   if (havePrefs)
     g_volume = prefs.volume;
+  // The BIOS's speed, in the //e's steps of half the real speed (2 is 1x,
+  // and 0 is 'use default' as a transitional value)
+  uint32_t speedSteps = (havePrefs && prefs.speed) ? prefs.speed : 2;
+  if (speedSteps > C_FASTEST)
+    speedSteps = C_FASTEST;
+  g_speed = speedSteps * (1023000 / 2);
 
 #ifdef __APPLE__
   // On macOS, SDL's own driver for a PS4 controller over Bluetooth
@@ -683,6 +690,7 @@ int runIIgs(int argc, char *argv[], long debugPort, const char *title,
   Uint64 keys_began = start;   // the key script's clock
   double perfHz = (double)SDL_GetPerformanceFrequency();
   int64_t frames = 0;
+  double shown = 0;   // when we last drew, in seconds since start
 
   while (running) {
     g_debugSocket.poll();
@@ -738,27 +746,38 @@ int runIIgs(int argc, char *argv[], long debugPort, const char *title,
         cpu.step();
     }
 
-    video->draw();
-    display->cacheFrame(&video->frame[0][0], GS_FRAME_W, GS_FRAME_H);
-    display->blit();
     g_speaker->maintainSpeaker(mmu.megaCycles(), 0);
     frames++;
 
-    SDL_Event e;
-    while (SDL_PollEvent(&e)) {
-      if (e.type == SDL_QUIT)
-        running = false;
-      else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP)
-        handleKey(e.key);
-      // With a mouse script, the host's mouse would move the pointer
-      // out from under it (the window gets motion even in the background)
-      else if (e.type == SDL_MOUSEMOTION && mouseScript.empty())
-        mouseMotion(e.motion.xrel, e.motion.yrel);
-      else if ((e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) &&
-               mouseScript.empty())
-        mmu.adb.mouseButton(e.type == SDL_MOUSEBUTTONDOWN);
-      else
-        padEvent(e);
+    // The BIOS's speed is a multiple of the real machine's (g_speed is
+    // in the //e's terms, where 1023000 is 1x). Above 1x we run several
+    // of the IIgs's frames for each one we draw, so the window still
+    // updates about 60 times a second, and so do the host's events.
+    double speed = g_speed / 1023000.0;
+    double now = (SDL_GetPerformanceCounter() - start) / perfHz;
+    if (speed <= 1 || now - shown >= 0.015) {
+      shown = now;
+
+      video->draw();
+      display->cacheFrame(&video->frame[0][0], GS_FRAME_W, GS_FRAME_H);
+      display->blit();
+
+      SDL_Event e;
+      while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_QUIT)
+          running = false;
+        else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP)
+          handleKey(e.key);
+        // With a mouse script, the host's mouse would move the pointer
+        // out from under it (the window gets motion even in the background)
+        else if (e.type == SDL_MOUSEMOTION && mouseScript.empty())
+          mouseMotion(e.motion.xrel, e.motion.yrel);
+        else if ((e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) &&
+                 mouseScript.empty())
+          mmu.adb.mouseButton(e.type == SDL_MOUSEBUTTONDOWN);
+        else
+          padEvent(e);
+      }
     }
 
     while (nextMouseStep < mouseScript.size() &&
@@ -771,10 +790,13 @@ int runIIgs(int argc, char *argv[], long debugPort, const char *title,
     if (quitAfter > 0 && mmu.ticks / MASTER_HZ >= quitAfter)
       running = false;
 
-    // Hold to real time: frame n is due at n frame lengths after we began
-    double due = frames * (TICKS_PER_FRAME / MASTER_HZ);
-    double now = (SDL_GetPerformanceCounter() - start) / perfHz;
-    if (due > now)
+    // Hold to real time: frame n is due at n frame lengths after we
+    // began, divided by the speed. When the host can't keep up, we just
+    // run as fast as we can.
+    // closeBIOS() starts counting from zero again after a speed change.
+    double due = frames * (TICKS_PER_FRAME / MASTER_HZ) / speed;
+    now = (SDL_GetPerformanceCounter() - start) / perfHz;
+    if (g_speed < SPEED_FASTEST && due > now)
       SDL_Delay((Uint32)((due - now) * 1000));
   }
 

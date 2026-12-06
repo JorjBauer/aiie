@@ -24,6 +24,10 @@ typedef struct _gsprefs {
   char disk35[2][GSPREFS_PATH];   // the IWM's 3.5" drives
   char disk525[2][GSPREFS_PATH];  // its 5.25" drives
   char hd[2][GSPREFS_PATH];       // the HD32 card's drives
+
+  // The BIOS's speed (SDL only), in steps of half the real machine's
+  // speed like the //e's: 2 is 1x
+  uint16_t speed;
 } gsprefs_t;
 
 #endif

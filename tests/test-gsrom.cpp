@@ -148,6 +148,7 @@ static void usage(const char *me)
   fprintf(stderr,
           "usage: %s -r rom [-d image] [-3 image] [-5 image] [-b bram] [-B bram] [-c millions] [-R] [-D]\n"
           "       [-j paddles] [-J buttons] [-k keys] [-a millions] [-e text] [-t n] [-q]\n"
+          "       [-s bank/addr[,n]] [-m bank/addr,len] [-n seconds]\n"
           "  -r  the 256K ROM 3 image\n"
           "  -d  a hard disk image, on the HD32 card in slot 7\n"
           "  -3  an 800K or 400K disk image, in the first 3.5\" drive\n"
@@ -163,7 +164,10 @@ static void usage(const char *me)
           "  -a  millions of cycles to run after each of those (default 5)\n"
           "  -e  exit 0 only if this text is on the screen\n"
           "  -t  instructions to show from the end of the run (default 24)\n"
-          "  -q  just the screen and the verdict\n",
+          "  -q  just the screen and the verdict\n"
+          "  -s  stop the nth time (default 1) the 65816 gets to this address, e.g. 00/FF3A\n"
+          "  -m  show this much memory from here at the end (peek(): the I/O page is 0)\n"
+          "  -n  the clock chip reads this many seconds since 1904, not the host's time\n",
           me);
   exit(2);
 }
@@ -183,10 +187,13 @@ int main(int argc, char *argv[])
   bool deskManager = false;
   const char *keys = NULL;
   int traceLen = 24;
+  static uint32_t stopAt = 0xFFFFFFFF;   // -s
+  static long stopCount = 1;
+  uint32_t dumpAt = 0, dumpLen = 0;   // -m
   bool quiet = false;
   int ch;
 
-  while ((ch = getopt(argc, argv, "r:d:3:5:b:B:c:j:J:Rk:Da:e:t:q")) != -1) {
+  while ((ch = getopt(argc, argv, "r:d:3:5:b:B:c:j:J:Rk:Da:e:t:qs:m:n:")) != -1) {
     switch (ch) {
     case 'r': romPath = optarg; break;
     case 'd': diskPath = optarg; break;
@@ -213,6 +220,22 @@ int main(int argc, char *argv[])
     case 'e': expect = optarg; break;
     case 't': traceLen = atoi(optarg); break;
     case 'q': quiet = true; break;
+    case 'n': mmu.rtc.testNow = atoll(optarg); break;   // so two runs match
+    case 'm': {
+      unsigned bank, addr, len;
+      if (sscanf(optarg, "%x/%x,%x", &bank, &addr, &len) != 3) usage(argv[0]);
+      dumpAt = (bank << 16) | (addr & 0xFFFF);
+      dumpLen = len;
+      break;
+    }
+    case 's': {
+      unsigned bank, addr;
+      if (sscanf(optarg, "%x/%x", &bank, &addr) != 2) usage(argv[0]);
+      stopAt = (bank << 16) | (addr & 0xFFFF);
+      const char *comma = strchr(optarg, ',');
+      if (comma) stopCount = atol(comma + 1);
+      break;
+    }
     default: usage(argv[0]);
     }
   }
@@ -281,6 +304,12 @@ int main(int argc, char *argv[])
   auto run = [&](bool (*until)()) {
     while (cpu.cycles < limit && !cpu.stopped && !(until && until())) {
       uint32_t pc = ((uint32_t)cpu.pbr << 16) | cpu.pc;
+      if (pc == stopAt && --stopCount <= 0) {
+        printf("stopped at %02X/%04X, cycle %lld\n", pc >> 16, pc & 0xFFFF,
+               (long long)cpu.cycles);
+        limit = cpu.cycles;   // and the steps after this one don't run either
+        break;
+      }
       trace[steps % trace.size()] = pc;
       pages[pc >> 8]++;
       // WAI makes no bus cycles, so move the clock on to the next line
@@ -335,6 +364,13 @@ int main(int argc, char *argv[])
     }
     limit = cpu.cycles + after * 1000000;
     run(NULL);
+  }
+
+  for (uint32_t i = 0; i < dumpLen; i += 16) {
+    printf("%02X/%04X:", (dumpAt + i) >> 16, (dumpAt + i) & 0xFFFF);
+    for (uint32_t j = i; j < i + 16 && j < dumpLen; j++)
+      printf(" %02X", mmu.peek(dumpAt + j));
+    printf("\n");
   }
 
   if (!quiet) {
@@ -406,6 +442,9 @@ int main(int argc, char *argv[])
            mmu.text ? "TEXT" : "GRAPHICS", mmu.col80 ? " 80COL" : "",
            mmu.mixed ? " MIXED" : "", mmu.hires ? " HIRES" : "",
            mmu.newvideo, mmu.shadow, mmu.cyareg, mmu.slotromsel);
+    printf("interrupts: INTEN $%02X, INTFLAG $%02X, sources $%02X, IRQ %s, I flag %s\n",
+           mmu.inten, mmu.intflag, mmu.irqSources(), cpu.irqPending ? "pending" : "clear",
+           (cpu.flags & F816_I) ? "set" : "clear");
   }
 
   // Write back what the disks changed

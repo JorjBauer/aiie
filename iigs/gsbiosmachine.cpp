@@ -8,6 +8,11 @@
 
 bool GSBIOSMachine::hasFeature(uint8_t f)
 {
+#ifndef TEENSYDUINO
+  // The Teensy has only about 20% to spare at 1x, so only SDL gets speedup options
+  if (f == BIOS_SPEED)
+    return true;
+#endif
   return f == BIOS_PADDLES && g_paddles != NULL;
 }
 

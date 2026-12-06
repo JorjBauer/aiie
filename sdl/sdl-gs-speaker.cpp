@@ -49,7 +49,8 @@ static void audioCallback(void *unused, Uint8 *stream, int len)
 
   pthread_mutex_lock(&togmutex);
 
-  if (g_biosInterrupt) {
+  // Muted at 128x and up
+  if (g_biosInterrupt || g_speed >= AUDIO_MUTE_SPEED) {
     audioRunning = 0;
     memset(stream, 0, len);
     pthread_mutex_unlock(&togmutex);
@@ -170,6 +171,11 @@ void SDLGSSpeaker::begin()
 
 void SDLGSSpeaker::toggle(int64_t c)
 {
+  // While muted for speed we don't record toggles. closeBIOS() resets
+  // the speaker so it will start clean after a speed change.
+  if (g_speed >= AUDIO_MUTE_SPEED)
+    return;
+
   pthread_mutex_lock(&togmutex);
   wsola_toggle(c, HIGHVAL, LOWVAL);
   pthread_mutex_unlock(&togmutex);
@@ -177,6 +183,9 @@ void SDLGSSpeaker::toggle(int64_t c)
 
 void SDLGSSpeaker::maintainSpeaker(int64_t c, uint64_t microseconds)
 {
+  if (g_speed >= AUDIO_MUTE_SPEED)
+    return;
+
   pthread_mutex_lock(&togmutex);
   wsola_flush(c);
   pthread_mutex_unlock(&togmutex);

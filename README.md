@@ -79,7 +79,7 @@ The reset/menu button (F10 on a keyboard) freezes the Apple //e and brings up th
 * **Disk drive 1 / 2** and **Hard drive 1 / 2**: what is in each drive. Return opens a file browser; pick an image to insert it, or the "Eject" row at the top of the list to remove what is there. Type to narrow the list. Floppies: .dsk, .po, .nib and .woz (.nib images aren't heavily tested for write support). Hard drives: raw 32MB .img/.hdv files, or .2mg.
 * **Cards...**, **Display...**, **Paddles...**, **Network...**: screens of their own, below.
 * **Volume**: the speaker volume (0 to 15).
-* **CPU speed**: Half (511.5 kHz), 1x (1.023 MHz), 2x (2.046 MHz) and 4x (4.092 MHz); the desktop build goes on to 8x, 16x, 128x and 256x.
+* **CPU speed**: Half (511.5 kHz), 1x (1.023 MHz), 2x (2.046 MHz) and 4x (4.092 MHz); the desktop build goes on to 8x, 16x, and "Flat out", which runs as fast as the computer can, with no sound.
 * **Advanced...**: drop to the Apple //e monitor prompt (useful for debugging); the debug overlay, which cycles through off, FPS, memory free, paddles, PC, cycles, battery, time, disk and network; and the snapshot (see "Suspend and Restore" below). On the Teensy this is also where the firmware is updated from an AIIE.HEX on the SD card.
 * **About Aiie**: version and build information.
 

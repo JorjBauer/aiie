@@ -333,19 +333,19 @@ static const char *itemLabel(uint8_t i)
 static const struct {
   uint32_t hz;
   const char *name;
+  const char *gsName;
 } speeds[] = {
-  { 1023000 / 2,   "1/2x (511.5 kHz)" },
-  { 1023000,       "1x (1.023 MHz)" },
-  { 1023000 * 2,   "2x (2.046 MHz)" },
-  { 1023000 * 4,   "4x (4.092 MHz)" },
+  { 1023000 / 2,   "1/2x (511.5 kHz)", "1/2x" },
+  { 1023000,       "1x (1.023 MHz)",   "1x" },
+  { 1023000 * 2,   "2x (2.046 MHz)",   "2x" },
+  { 1023000 * 4,   "4x (4.092 MHz)",   "4x" },
   // The Teensy can't sustain more than 4x
 #ifndef TEENSYDUINO
-  { 1023000 * 8,   "8x (8.184 MHz)" },
-  { 1023000 * 16,  "16x (16.37 MHz)" },
-  // Audio is muted at 128x and beyond; the speaker would have to
-  // time-compress 128 seconds of toggles into 1, which is just noise.
-  { 1023000 * 128, "128x (no audio)" },
-  { 1023000 * 256, "256x (no audio)" },
+  { 1023000 * 8,   "8x (8.184 MHz)",   "8x" },
+  { 1023000 * 16,  "16x (16.37 MHz)",  "16x" },
+  // Removed old 128/256x because they were actually unobtainable. Replaced
+  // with "flat out" which doesn't try to pause (and does turn off speaker)
+  { SPEED_FASTEST, "Flat out",         "Flat out" },
 #endif
 };
 #define NSPEEDS ((uint8_t)(sizeof(speeds) / sizeof(speeds[0])))
@@ -354,6 +354,8 @@ static uint8_t speedIndexFor(uint32_t hz)
 {
   for (uint8_t i = 0; i < NSPEEDS; i++)
     if (speeds[i].hz == hz) return i;
+  if (hz > speeds[NSPEEDS - 1].hz)
+    return NSPEEDS - 1;
   // Dunno what happened, but we'll default back to full (normal) speed
   return 1;
 }
@@ -815,8 +817,11 @@ void BIOS::drawMain()
     if (g_volume > 0)
       rect((uint16_t)(x + 1), (uint16_t)(y + 1), (uint16_t)(w * g_volume / 15), 4, C_WHITE);
   }
-  if (machine->hasFeature(BIOS_SPEED))
-    put(menu[menuIndex(IT_SPEED)].row, VCOL, speeds[speedIndex].name, ST_NORMAL);
+  if (machine->hasFeature(BIOS_SPEED)) {
+    bool gs = machine->machineType() == MACHINE_IIGS;
+    put(menu[menuIndex(IT_SPEED)].row, VCOL,
+        gs ? speeds[speedIndex].gsName : speeds[speedIndex].name, ST_NORMAL);
+  }
   if (switcher)
     put(menu[menuIndex(IT_MACHINE)].row, VCOL, machine->machineName(), ST_NORMAL);
 

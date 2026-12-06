@@ -1,16 +1,14 @@
-//* test-gssmall: GSDisplay's small frame (GS_SMALL_FRAME), the 320x240
-//* RGB565 one the Teensy draws into its panel's buffer. test-gsvideo and
-//* test-gstext check the modes themselves in the full-size frame. This
-//* checks that the small one halves them the way gsdisplay.h says:
-//* pairs of the //e's pixels and of 640 mode's are blended, and 320
-//* mode's are one each.
-//*
-//* With a directory argument it also writes each screen there as a PPM,
-//* to look at. With a ROM 3 image after that, it also boots the ROM and
-//* saves the screen it gets to (rom.ppm), which is what the Teensy's
-//* panel would show.
-//*
-//*   make test-gssmall [ARGS="/some/dir [iigs-rom3.rom]"]
+// test-gssmall: GSDisplay's small frame (GS_SMALL_FRAME), the 320x240
+// RGB565 for the Teensy's buffer. test-gsvideo and test-gstext check
+// the modes themselves in the full-size frame. This checks that the
+// small one halves them properly (pairs of pixels blended).
+//
+// With a directory argument it also writes each screen there as a
+// PPM.  With a ROM 3 image after that, it also boots the ROM and
+// saves the screen it gets to (rom.ppm), which is what the Teensy's
+// panel should show.
+//
+//   make test-gssmall [ARGS="/some/dir [iigs-rom3.rom]"]
 
 #include <stdio.h>
 #include <string.h>
@@ -67,7 +65,7 @@ static void dump(const char *name)
 
 static void frame(const char *name)
 {
-  memset(buf, 0xEE, sizeof(buf));   //* a color GSDisplay won't draw here
+  memset(buf, 0xEE, sizeof(buf));
   gs.draw();
   dump(name);
 }
@@ -90,7 +88,7 @@ static void clearVideo()
   mmu.Reset();
 }
 
-//* Palette 0's color n, as $0RGB
+// Palette 0's color n, as $0RGB
 static void setColor(int n, uint16_t rgb)
 {
   e1[0x9E00 + n * 2] = rgb & 0xFF;
@@ -114,7 +112,7 @@ int main(int argc, char *argv[])
     failures++;
   }
 
-  //* The //e's 560 pixels are 280 of ours, centered
+  // The //e's 560 pixels are 280 here, centered
   if (GS_II_X == 20 && GS_II_Y == 24 && GS_SHR_X == 0 && GS_SHR_Y == 20)
     printf("ok   the pictures sit at (20,24) and (0,20)\n");
   else {
@@ -123,12 +121,12 @@ int main(int argc, char *argv[])
     failures++;
   }
 
-  //* Lores: a block is 14 of the //e's pixels across, so 7 of ours
+  // Lores: a block is 14 of the //e's pixels across, so 7 of these
   clearVideo();
   mmu.border = 6;
   mmu.text = false;
-  e0[0x400] = 0x21;   //* row 0, column 0: deep red on top, dark blue below
-  e0[0x401] = 0x0F;   //* column 1: white on top
+  e0[0x400] = 0x21;   // row 0, column 0: deep red on top, dark blue below
+  e0[0x401] = 0x0F;   // column 1: white on top
   frame("lores");
   expect("border: medium blue", 0, 0, color(6));
   expect("lores: block 0's top is deep red", GS_II_X, GS_II_Y, color(1));
@@ -136,64 +134,64 @@ int main(int argc, char *argv[])
   expect("lores: and its bottom is dark blue", GS_II_X, GS_II_Y + 4, color(2));
   expect("lores: block 1 starts 7 of ours across", GS_II_X + 7, GS_II_Y, color(15));
 
-  //* Double lores: 80 blocks of 7 of the //e's pixels, so a block's edge
-  //* falls halfway through one of ours, which is the two colors blended
+  // Double lores: 80 blocks of 7 of the //e's pixels, so a block's edge
+  // falls halfway through one of these - two colors blended
   clearVideo();
   mmu.text = false;
   mmu.col80 = mmu.dhires = true;
-  e1[0x400] = 0x0F;   //* aux column 0: white (it's the same unswizzled)
-  e0[0x400] = 0x00;   //* main column 0: black
+  e1[0x400] = 0x0F;   // aux column 0: white (it's the same unswizzled)
+  e0[0x400] = 0x00;   // main column 0: black
   frame("dlores");
   expect("double lores: the white block", GS_II_X + 1, GS_II_Y, color(15));
   expect("double lores: its edge is half white and half black", GS_II_X + 3, GS_II_Y,
          blend(color(15), color(0)));
   expect("double lores: the black block", GS_II_X + 5, GS_II_Y, color(0));
 
-  //* Hires: each of the 280 pixels is two of the //e's, so one of ours
+  // Hires: each of the 280 pixels is two of the //e's, so one of these
   clearVideo();
   mmu.text = false;
   mmu.hires = true;
-  e0[0x2000] = 0x7F;   //* line 0: seven lit pixels in a row are white
+  e0[0x2000] = 0x7F;   // line 0: seven lit pixels in a row are white
   frame("hires");
   expect("hires: a run of lit pixels is white", GS_II_X + 3, GS_II_Y, color(15));
   expect("hires: the unlit pixel after it is black", GS_II_X + 8, GS_II_Y, color(0));
 
-  //* 40-column text: an inverse space is a solid cell in the text color
+  // 40-column text: an inverse space is a solid cell in the text color
   clearVideo();
-  mmu.textcol = 0xF2;   //* white on dark blue
-  e0[0x400] = 0x20;     //* inverse space
+  mmu.textcol = 0xF2;   // white on dark blue
+  e0[0x400] = 0x20;     // inverse space
   frame("text40");
   expect("text: an inverse space is white", GS_II_X + 3, GS_II_Y + 4, color(15));
   expect("text: a normal space is the background", GS_II_X + 10, GS_II_Y + 4, color(2));
 
-  //* Super hires 320 mode: one of ours per pixel
+  // Super hires 320 mode: one of these per pixel
   clearVideo();
   mmu.newvideo = 0xC1;
-  setColor(1, 0x0F00);   //* red
-  setColor(2, 0x000F);   //* blue
-  e1[0x9D00] = 0x00;     //* line 0: 320 mode, palette 0
-  e1[0x2000] = 0x12;     //* pixels 0 and 1: red, blue
+  setColor(1, 0x0F00);   // red
+  setColor(2, 0x000F);   // blue
+  e1[0x9D00] = 0x00;     // line 0: 320 mode, palette 0
+  e1[0x2000] = 0x12;     // pixels 0 and 1: red, blue
   frame("shr320");
   expect("320 mode: pixel 0 is red", GS_SHR_X, GS_SHR_Y, 0xF800);
   expect("320 mode: pixel 1 is blue", GS_SHR_X + 1, GS_SHR_Y, 0x001F);
 
-  //* Super hires 640 mode: pixels 0 and 1 of a byte take colors 8-11
-  //* and 12-15, and are blended into one of ours
+  // Super hires 640 mode: pixels 0 and 1 of a byte take colors 8-11
+  // and 12-15, and are blended into one of these
   clearVideo();
   mmu.newvideo = 0xC1;
-  setColor(8, 0x0F00);    //* red
-  setColor(12, 0x000F);   //* blue
-  setColor(0, 0x00F0);    //* green
-  setColor(4, 0x0FFF);    //* white
-  e1[0x9D00] = 0x80;      //* line 0: 640 mode
-  e1[0x2000] = 0x00;      //* all four pixels are value 0
+  setColor(8, 0x0F00);    // red
+  setColor(12, 0x000F);   // blue
+  setColor(0, 0x00F0);    // green
+  setColor(4, 0x0FFF);    // white
+  e1[0x9D00] = 0x80;      // line 0: 640 mode
+  e1[0x2000] = 0x00;      // all four pixels are value 0
   frame("shr640");
   expect("640 mode: pixels 0 and 1 are red and blue, blended", GS_SHR_X, GS_SHR_Y,
          blend(0xF800, 0x001F));
   expect("640 mode: pixels 2 and 3 are green and white, blended", GS_SHR_X + 1, GS_SHR_Y,
          blend(0x07E0, 0xFFFF));
 
-  //* ROM 3, until its text page says it found nothing to boot
+  // ROM 3, until its text page says it found nothing to boot
   if (argc > 2) {
     std::vector<uint8_t> img(0x40001);
     FILE *f = fopen(argv[2], "rb");
@@ -226,7 +224,7 @@ int main(int argc, char *argv[])
         found = (i == 20);
       }
     }
-    //* The ROM draws a line under it a moment later
+    // The ROM draws a line under it...
     for (int64_t target = mmu.ticks + 3 * 14318180; mmu.ticks < target; ) {
       if (cpu.stopped || (cpu.waiting && !cpu.irqPending && !cpu.nmiPending))
         mmu.idle(target);
