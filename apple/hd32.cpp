@@ -73,6 +73,7 @@ HD32::HD32(MMU *mmu)
   this->mmu = mmu;
   fd[0] = fd[1] = -1;   // so the Reset() below ejects against "no image", not garbage
   activityUntil[0] = activityUntil[1] = 0;
+  transfers[0] = transfers[1] = 0;
   Reset();
 }
 
@@ -168,6 +169,7 @@ void HD32::Reset()
 
 void HD32::noteActivity(uint8_t drive)
 {
+  transfers[drive]++;
   // No UI (the IIgs front end), so no light
   if (!g_ui)
     return;

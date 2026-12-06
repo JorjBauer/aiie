@@ -64,6 +64,9 @@ class IWM {
   // Called every so often (each VBL) to write out a 5.25" disk a second
   // after its drive stops or another drive is selected
   void maintenance();
+  // The drive that's enabled (0 or 1 for 3.5", 2 or 3 for 5.25", or -1 for none)
+  int8_t activeDrive();
+
   // A 5.25" drive's disk is waiting to be written out, for tests
   bool flushPending(int i) { return flushAt[i] != 0; }
 

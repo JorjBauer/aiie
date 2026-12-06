@@ -3,7 +3,9 @@
 
 #include <stdint.h>
 
-#define MAXFILES 4    // how many results we can simultaneously manage
+#define MAXFILES 8    // how many results we can simultaneously manage
+// The IIgs can have six images open: two 3.5", two 5.25", and two hard
+// disks
 #define DIRPAGESIZE 10 // how many results in one readDir
 #ifndef MAXPATH
   #define MAXPATH 255

@@ -21,7 +21,8 @@ class GSBIOSMachine : public BIOSMachine {
 
   virtual const char *machineName() { return "IIgs"; }
   virtual uint8_t machineType() { return MACHINE_IIGS; }
-  virtual bool hasFeature(uint8_t f) { return false; }
+
+  virtual bool hasFeature(uint8_t f);
 
   virtual uint8_t driveCount() { return count; }
   virtual const char *driveLabel(uint8_t d);

@@ -260,6 +260,44 @@ void TeensyDisplay::drawImageOfSizeAt(const uint8_t *img,
   }
 }
 
+// "LOW BATTERY" in red on a black box, centered in the 13 rows of
+// bezel above the //e's picture. With show==false, the shell image goes
+// back over the box.
+// FIXME: just the ILI9341; the RA8875's shell is laid out differently
+// and needs some attention
+void TeensyDisplay::drawBatteryWarning(bool show)
+{
+  if (use8875 || !shellImage)
+    return;
+  static const char msg[] = "LOW BATTERY";
+  const uint16_t w = (sizeof(msg) - 1) * 8 + 8, h = 11;
+  const uint16_t x0 = (ILI9341_WIDTH - w) / 2, y0 = 1;
+  for (uint16_t y = y0; y < y0 + h; y++) {
+    for (uint16_t x = x0; x < x0 + w; x++) {
+      uint16_t c = 0x0000;
+      if (!show) {
+        const uint8_t *p = shellImage + (y * shellWidth + x) * 2;
+        c = (pgm_read_byte(p) << 8) | pgm_read_byte(p + 1);
+      }
+      tft->drawPixel(x, y, c);
+    }
+  }
+  if (!show)
+    return;
+  for (uint16_t i = 0; msg[i]; i++) {
+    const unsigned char *g = PhysicalDisplay::glyphFor(msg[i]);
+    for (uint16_t row = 0; row < 8; row++)
+      for (uint16_t col = 0; col < 7; col++)
+        if (g[row] & (1 << col))
+          tft->drawPixel(x0 + 4 + i * 8 + col, y0 + 2 + row, 0xF800);
+  }
+}
+
+uint16_t *TeensyDisplay::frame16()
+{
+  return use8875 ? NULL : dmaBuffer16;
+}
+
 void TeensyDisplay::blit()
 {
   if (!tft)

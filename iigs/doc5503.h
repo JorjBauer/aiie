@@ -76,6 +76,12 @@ class DOC5503 {
   uint8_t regs[256];
   uint32_t acc[32];     // the 24-bit accumulators (with room to see a carry out)
   bool pending[32];     // finished a wavetable, and not read from $E0 yet
+
+  // We cache irq()'s answer, and only re-evaluate after pending[] or a
+  // register changes. Otherwise a disk loop polling the IWM would scan 32
+  // oscillators each time.
+  bool irqCached;
+  bool irqDirty;
   uint8_t volume;
 
   int64_t passStart;    // the tick the next pass starts at

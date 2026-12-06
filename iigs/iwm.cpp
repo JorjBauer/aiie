@@ -90,6 +90,15 @@ bool IWM::enabled()
   return motorOn || *clock < offAt;
 }
 
+int8_t IWM::activeDrive()
+{
+  if (drive())
+    return drive2 ? 1 : 0;
+  if (drive5())
+    return drive2 ? 3 : 2;
+  return -1;
+}
+
 // The 3.5" drive's address lines: CA2 CA1 CA0 are phases 2-0, then SEL
 uint8_t IWM::address()
 {

@@ -17,6 +17,8 @@
 #include "smalloc.h"
 // (ESP link is Serial3, a built-in hardware UART - no extra include needed.)
 #include "teensy-uthernet2.h"
+#include "teensy-gs.h"
+#include "biosmachine.h"
 
 //#define DEBUG_TIMING
 
@@ -30,8 +32,10 @@
 #warning "AiiE: performance will improve if you overclock the Teensy to 240MHz or higher"
 #endif
 
-#if F_CPU == 600000000
-#warning "AiiE: if you underclock to 528MHz it will use significantly less power, and still perform perfectly"
+// The //e is fine at 528MHz, and uses less power there, but the IIgs
+// runs slower than real time at anything under 600MHz
+#if F_CPU < 600000000
+#warning "AiiE: the IIgs needs the Teensy at 600MHz"
 #endif
 
 #define RESETPIN 38
@@ -86,6 +90,15 @@ volatile uint16_t currentBatterySum = 0;
 
 #define BATTERYMIN 100
 #define BATTERYMAX 160
+
+// The battery's voltage from the last reading (or 0 before we've read
+// it), and where the low battery warning starts. The boost module
+// holds the Teensy's VIN at 5V, so this is about the cell: a lithium
+// cell has roughly 15% to 20% left at 3.5V (read under load), which
+// leaves time to save and shut down. teensy-gs.cpp warns at the same
+// voltage.
+static float batteryVolts = 0;
+#define BATTERY_LOW_VOLTS 3.50f
 // how often should we read the battery level?
 #define BATTERYPERIOD (60 * 100000)
 
@@ -150,6 +163,12 @@ static uint8_t usb_scanmap[256] = {
   0, 0, 0, 0, 0, 0 // 250-255
 };
 	
+// The //e's code for a USB keycode, or 0, for the IIgs's keyboard too
+uint8_t usbScancode(uint8_t keycode)
+{
+  return usb_scanmap[keycode];
+}
+
 EXTMEM uint8_t keysPressed[256]; // FIXME: if we need to save RAM, make this bitflags
 
 // Ctrl and Alt state, tracked from the scancodes we forward to the Apple. We use
@@ -205,6 +224,16 @@ void onKeyrelease(uint8_t keycode)
 
   keysPressed[keycode] = 0;
   ((TeensyKeyboard *)g_keyboard)->releasedKey(sc);
+}
+
+// A USB mouse drives the //e's mouse card, as the host's mouse does on
+// SDL
+static void onMouse(int dx, int dy, bool button)
+{
+  if (!g_mouse)
+    return;
+  ((TeensyMouse *)g_mouse)->gotMouseEvent(button, dx, dy);
+  ((TeensyMouse *)g_mouse)->mouseButtonEvent(button);
 }
 
 // Pump the input devices once, for blocking loops (e.g. the firmware-update
@@ -273,7 +302,8 @@ void bringUpUthernet()
   g_uthernet->begin();  // joins the AP if credentials were set
 }
 
-void setup()
+// FLASHMEM: it runs once, and RAM1 is short of room...
+FLASHMEM void setup()
 {
   // Serial.begin() on Teensy does NOT bring up the USB serial port (that happens
   // automatically at startup) and it ignores the baud -- its ONLY effect is a
@@ -344,6 +374,33 @@ void setup()
     CrashReport.clear();
   }
 
+  // Which machine? The one that ran last, unless the reset button is
+  // held at power on, which resets the pref to the //e. The //e also
+  // starts if the IIgs can't.
+  {
+    TeensyPrefs tp;
+    prefs_t p;
+    bool wantGS = tp.readPrefs(&p) && p.version >= 16 && p.machine == MACHINE_IIGS;
+    pinMode(RESETPIN, INPUT_PULLUP);
+    delay(10);
+    if (wantGS && digitalRead(RESETPIN) == LOW) {
+      println("reset button held: starting the //e");
+      saveMachineChoice(MACHINE_IIE);
+      while (digitalRead(RESETPIN) == LOW)
+        ;
+      wantGS = false;
+    }
+    if (wantGS) {
+      resetButtonDebouncer.attach(RESETPIN);
+      resetButtonDebouncer.interval(5); // ms
+      const char *why = gsSetup();
+      if (!why)
+        return;
+      print("can't start the IIgs: ");
+      println(why);
+    }
+  }
+
   println(" UI");
   g_ui = new AppleUI();
 
@@ -400,6 +457,8 @@ void setup()
   Serial.flush();
   g_vm = new AppleVM();
   bios.setMachine((AppleVM *)g_vm);
+  if (gsCanRun())
+    bios.setSwitcher(g_machineSwitcher);
 
   // Now that the VM exists and it has created an MMU, we tell the CPU
   // how to access memory through the MMU.
@@ -423,6 +482,7 @@ void setup()
   usb.init();
   usb.attachKeypress(onKeypress);
   usb.attachKeyrelease(onKeyrelease);
+  usb.attachMouse(onMouse);
 
   // Now that all the virtual hardware is glued together, reset the VM
   println("Resetting VM");
@@ -588,6 +648,20 @@ void runMaintenance(uint32_t now)
   }
 }
 
+// The low battery warning flashes twice a second over the bezel. It's
+// drawn only when it turns on or off; a shell redraw (e.g. leaving the BIOS)
+// erases it until the next change.
+static void runBatteryWarning()
+{
+  static int8_t shown = -1;
+  bool low = batteryVolts > 0 && batteryVolts < BATTERY_LOW_VOLTS;
+  int8_t want = (low && ((millis() / 500) & 1)) ? 1 : 0;
+  if (want != shown) {
+    ((TeensyDisplay *)g_display)->drawBatteryWarning(want);
+    shown = want;
+  }
+}
+
 #define TARGET_FPS 30
 void runDisplay(uint32_t now)
 {
@@ -626,6 +700,7 @@ void runDisplay(uint32_t now)
       }
       g_display->blit(); // Blit the whole thing, including UI area
       g_vm->vmdisplay->unlockDisplay();
+      runBatteryWarning();
     }
   }
   
@@ -720,6 +795,11 @@ void runCPU(uint32_t now)
 
 void loop()
 {
+  if (g_runMachine == MACHINE_IIGS) {
+    gsLoop();
+    return;
+  }
+
   static uint32_t readingBattery = 0; // set to millis() + a settle time constant when we start reading
   static uint32_t nextReadBattery = micros() + BATTERYPERIOD;
   
@@ -731,6 +811,8 @@ void loop()
     readingBattery = now + 100000; // 100 ms
     if (++currentBatteryCount >= 10) {
       currentBatteryReading = currentBatterySum / currentBatteryCount;
+      // 8-bit readings of half the voltage, against 3.3V
+      batteryVolts = currentBatterySum / (float)currentBatteryCount / 256.0f * 3.3f * 2;
       readingBattery = 0;
       digitalWrite(BATTERYSELECT, false);
       nextReadBattery = now + BATTERYPERIOD;
@@ -953,6 +1035,7 @@ void writePrefs()
   TeensyPrefs np;
   prefs_t p;
 
+  memset(&p, 0, sizeof(p));   // the fields this doesn't set (and reserved)
   p.magic = PREFSMAGIC;
   p.magicFooter = PREFSMAGIC;
   p.prefsSize = sizeof(prefs_t);
@@ -991,6 +1074,7 @@ void writePrefs()
 
   p.ramworksSize = g_ramworksSize;
   p.video7 = g_video7 ? 1 : 0;
+  p.machine = MACHINE_IIE;   // only the //e writes these
 
   np.writePrefs(&p);
 }

@@ -22,6 +22,9 @@ class PhysicalDisplay {
 
   virtual void drawCharacter(uint8_t mode, uint16_t x, uint16_t y, char c);
   virtual void drawString(uint8_t mode, uint16_t x, uint16_t y, const char *str);
+  // The 8 rows of a character in the font drawString() uses (bit n is
+  // the pixel n across)
+  static const unsigned char *glyphFor(char c);
   virtual void debugMsg(const char *msg) {
     strncpy(overlayMessage, msg, sizeof(overlayMessage) - 1);
     overlayMessage[sizeof(overlayMessage) - 1] = 0;

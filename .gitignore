@@ -30,6 +30,7 @@ tests/test-gsrom
 tests/test-gstext
 tests/test-gskbd
 tests/test-gsvideo
+tests/test-gssmall
 tests/test-gsirq
 tests/gshd-disk.img
 tests/gs35-disk.img

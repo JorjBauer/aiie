@@ -207,7 +207,8 @@ static bool scanImageVersion(const uint8_t *img, uint32_t len,
 //******************************************************************************
 // teensySelfUpdateFromSD()
 //******************************************************************************
-bool teensySelfUpdateFromSD(const char *path)
+// FLASHMEM: it runs rarely, and RAM1 is short of room...
+FLASHMEM bool teensySelfUpdateFromSD(const char *path)
 {
   SdFat *sd = ((TeensyFileManager *)g_filemanager)->getSdFat();
   FsFile hexFile;

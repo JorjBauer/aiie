@@ -40,6 +40,10 @@ class HD32 : public Slot {
   // off once the drive has been quiet for a moment.
   void maintenance(int64_t cycles);
 
+  // Each drive's block transfers so far, for a front end with no VMui
+  // that draws its own activity lights (the IIgs on the Teensy)
+  uint32_t transfers[2];
+
  protected:
   void noteActivity(uint8_t drive);
  public:

@@ -24,6 +24,48 @@ KeyboardController keyboard1(myusb);
 USBHIDParser hid1(myusb);
 USBHIDParser hid2(myusb);
 USBHIDParser hid3(myusb);
+// Two more for the mouse: a keyboard and mouse sharing one receiver
+// can have three or four collections of their own
+USBHIDParser hid4(myusb);
+USBHIDParser hid5(myusb);
+
+// The library's mouse keeps only the latest report's motion, and its
+// reports come in at 125Hz or more from the USB interrupt. We read it
+// at 60Hz, so we'd lose some of the motion. This adds the motion up
+// until we properly consume it.
+class AiieMouse : public MouseController {
+ public:
+  AiieMouse(USBHost &host) : MouseController(host) { dx = dy = 0; }
+
+  // The motion since the last take(), and the current button state
+  void take(int *x, int *y, uint8_t *b) {
+    __disable_irq();
+    *x = dx;
+    *y = dy;
+    dx = dy = 0;
+    __enable_irq();
+    *b = getButtons();
+  }
+
+  bool connected() { return mydevice != NULL; }
+
+ protected:
+  virtual void hid_input_data(uint32_t usage, int32_t value) {
+    MouseController::hid_input_data(usage, value);
+    if ((usage >> 16) == 1) {
+      if ((usage & 0xFFFF) == 0x30)
+        dx += value;
+      else if ((usage & 0xFFFF) == 0x31)
+        dy += value;
+    }
+  }
+
+ private:
+  volatile int32_t dx, dy;
+};
+AiieMouse mouse1(myusb);
+static mouseCallback mouseCb = NULL;
+static uint8_t lastButtons = 0;
 
 TeensyUSB::TeensyUSB()
 {
@@ -50,9 +92,28 @@ void TeensyUSB::attachKeyrelease(keyboardCallback cb)
   //  keyboard2.attachRawRelease(cb);
 }
 
+void TeensyUSB::attachMouse(mouseCallback cb)
+{
+  mouseCb = cb;
+}
+
 void TeensyUSB::maintain()
 {
   myusb.Task();
+
+  if (mouseCb) {
+    int x, y;
+    uint8_t b;
+    mouse1.take(&x, &y, &b);
+    if (x || y || b != lastButtons)
+      mouseCb(x, y, b & 1);
+    lastButtons = b;
+  }
+}
+
+bool TeensyUSB::mouseConnected()
+{
+  return mouse1.connected();
 }
 
 bool TeensyUSB::keyboardConnected()

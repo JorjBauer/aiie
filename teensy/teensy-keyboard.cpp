@@ -181,7 +181,8 @@ void TeensyKeyboard::pressedKey(uint8_t key)
       leftApplePressed = 1;
       break;
     case PK_RA:
-      ((TeensyMouse *)g_mouse)->mouseButtonEvent(true);
+      if (g_mouse)
+        ((TeensyMouse *)g_mouse)->mouseButtonEvent(true);
       rightApplePressed = 1;
       break;
     }
@@ -208,7 +209,8 @@ void TeensyKeyboard::releasedKey(uint8_t key)
       rightShiftPressed = 0;
       break;
     case PK_LA:
-      ((TeensyMouse *)g_mouse)->mouseButtonEvent(false);
+      if (g_mouse)
+        ((TeensyMouse *)g_mouse)->mouseButtonEvent(false);
       leftApplePressed = 0;
       break;
     case PK_RA:

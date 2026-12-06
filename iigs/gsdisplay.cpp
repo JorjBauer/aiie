@@ -38,10 +38,35 @@ uint32_t GSDisplay::appleColor(uint8_t c)
   return rgb12(masterColors[c & 0x0F]);
 }
 
+#ifdef GS_SMALL_FRAME
+// Two RGB565 pixels' average, without letting one color's carry run
+// into the next.
+static inline uint16_t blend565(uint16_t a, uint16_t b)
+{
+  return (uint16_t)((a & b) + (((a ^ b) & 0xF7DE) >> 1));
+}
+#endif
+
+gspixel_t GSDisplay::pixel(uint32_t rgb)
+{
+#ifdef GS_SMALL_FRAME
+  return (gspixel_t)(((rgb >> 8) & 0xF800) | ((rgb >> 5) & 0x07E0) | ((rgb >> 3) & 0x001F));
+#else
+  return rgb;
+#endif
+}
+
 GSDisplay::GSDisplay(GSMMU *m)
 {
   mmu = m;
+  reservedFirst = reservedCount = 0;
+  for (int i = 0; i < 16; i++)
+    iiColor[i] = pixel(appleColor(i));
+#ifdef GS_SMALL_FRAME
+  frame = NULL;
+#else
   memset(frame, 0, sizeof(frame));
+#endif
 }
 
 // The //e text screen's row addresses: three runs of eight rows.
@@ -57,29 +82,68 @@ static uint16_t hiresLine(uint8_t line)
   return 0x400 * (line % 8) + 0x80 * ((line / 8) % 8) + 0x28 * (line / 64);
 }
 
-void GSDisplay::fill(uint32_t rgb)
+void GSDisplay::put(uint16_t x, uint16_t y, gspixel_t c)
 {
-  for (uint16_t y = 0; y < GS_FRAME_H; y++)
-    for (uint16_t x = 0; x < GS_FRAME_W; x++)
-      frame[y][x] = rgb;
+#ifdef GS_SMALL_FRAME
+  // The even pixel of a pair is drawn first, and the odd one is blended
+  // into it
+  gspixel_t *p = &frame[GS_II_Y + y][GS_II_X + (x >> 1)];
+  *p = (x & 1) ? blend565(*p, c) : c;
+#else
+  frame[GS_II_Y + y][GS_II_X + x] = c;
+#endif
 }
 
-void GSDisplay::put(uint16_t x, uint16_t y, uint32_t rgb)
+void GSDisplay::put2(uint16_t x, uint16_t y, gspixel_t c)
 {
-  frame[GS_II_Y + y][GS_II_X + x] = rgb;
+#ifdef GS_SMALL_FRAME
+  frame[GS_II_Y + y][GS_II_X + (x >> 1)] = c;
+#else
+  frame[GS_II_Y + y][GS_II_X + x] = c;
+  frame[GS_II_Y + y][GS_II_X + x + 1] = c;
+#endif
+}
+
+// Fills everything around the picture (x, y, w, h) with the border
+// color. Every mode draws every pixel of its picture, so we never erase
+// it first: on the Teensy the frame is the panel's buffer, which DMA is
+// sending all the time, and a whole-frame fill flickered there, so this
+// is probably better.
+void GSDisplay::fillBorder(uint32_t rgb, uint16_t x, uint16_t y, uint16_t w, uint16_t h)
+{
+  gspixel_t c = pixel(rgb);
+  for (uint16_t row = 0; row < GS_FRAME_H; row++) {
+    if (row >= reservedFirst && row < reservedFirst + reservedCount)
+      continue;
+    if (row < y || row >= y + h) {
+      for (uint16_t col = 0; col < GS_FRAME_W; col++)
+        frame[row][col] = c;
+    } else {
+      for (uint16_t col = 0; col < x; col++)
+        frame[row][col] = c;
+      for (uint16_t col = x + w; col < GS_FRAME_W; col++)
+        frame[row][col] = c;
+    }
+  }
 }
 
 void GSDisplay::draw()
 {
-  fill(appleColor(mmu->border));
+#ifdef GS_SMALL_FRAME
+  if (!frame)
+    return;
+#endif
+  uint32_t border = appleColor(mmu->border);
 
   // NEWVIDEO bit 7 turns off all of the //e's modes (Hardware
   // Reference p. 90, Table 4-17)
   if (mmu->newvideo & 0x80) {
+    fillBorder(border, GS_SHR_X, GS_SHR_Y, 640 >> GS_XSHIFT, 200);
     drawSuperHires();
     return;
   }
 
+  fillBorder(border, GS_II_X, GS_II_Y, 560 >> GS_XSHIFT, 192);
   if (mmu->text) {
     drawText(0);
     return;
@@ -111,8 +175,8 @@ uint16_t GSDisplay::graphicsPage(uint16_t page1)
 
 void GSDisplay::drawText(uint8_t firstRow)
 {
-  uint32_t fg = appleColor(mmu->textcol >> 4);
-  uint32_t bg = appleColor(mmu->textcol & 0x0F);
+  gspixel_t fg = iiColor[mmu->textcol >> 4];
+  gspixel_t bg = iiColor[mmu->textcol & 0x0F];
 
   // 80 columns is always page 1
   uint16_t page = 0;
@@ -137,19 +201,18 @@ void GSDisplay::drawText(uint8_t firstRow)
 // One character cell, 7 pixels by 8 (14 by 8 if it's wide). In a
 // glyph's bytes bit 0 is the leftmost pixel.
 void GSDisplay::drawCell(uint16_t x, uint8_t row, uint8_t c, bool wide,
-                         uint32_t fg, uint32_t bg)
+                         gspixel_t fg, gspixel_t bg)
 {
   bool invert;
   const unsigned char *g = appleTextGlyph(c, mmu->altchar, &invert);
-  uint32_t on = invert ? bg : fg;
-  uint32_t off = invert ? fg : bg;
+  gspixel_t on = invert ? bg : fg;
+  gspixel_t off = invert ? fg : bg;
   for (uint8_t y = 0; y < 8; y++) {
     uint8_t d = g[y];
     for (uint8_t x2 = 0; x2 < 7; x2++) {
-      uint32_t color = (d & (1 << x2)) ? on : off;
+      gspixel_t color = (d & (1 << x2)) ? on : off;
       if (wide) {
-        put(x + x2 * 2, row * 8 + y, color);
-        put(x + x2 * 2 + 1, row * 8 + y, color);
+        put2(x + x2 * 2, row * 8 + y, color);
       } else {
         put(x + x2, row * 8 + y, color);
       }
@@ -185,11 +248,19 @@ void GSDisplay::drawLores(uint8_t lastRow)
       }
       uint8_t w = 14 / n;
       for (uint8_t i = 0; i < n; i++) {
-        uint32_t top = appleColor(c[i] & 0x0F);
-        uint32_t bottom = appleColor(c[i] >> 4);
-        for (uint8_t y = 0; y < 8; y++)
-          for (uint8_t x = 0; x < w; x++)
-            put(col * 14 + i * w + x, row * 8 + y, y < 4 ? top : bottom);
+        gspixel_t top = iiColor[c[i] & 0x0F];
+        gspixel_t bottom = iiColor[c[i] >> 4];
+        for (uint8_t y = 0; y < 8; y++) {
+          gspixel_t color = y < 4 ? top : bottom;
+          if (n == 1) {
+            // 14 across, from an even x
+            for (uint8_t x = 0; x < w; x += 2)
+              put2(col * 14 + x, row * 8 + y, color);
+          } else {
+            for (uint8_t x = 0; x < w; x++)
+              put(col * 14 + i * w + x, row * 8 + y, color);
+          }
+        }
       }
     }
   }
@@ -228,9 +299,7 @@ void GSDisplay::drawHires(uint8_t lastLine)
         else
           c = high[x] ? 6 : 3;    // blue or purple
       }
-      uint32_t rgb = appleColor(c);
-      put(x * 2, line, rgb);
-      put(x * 2 + 1, line, rgb);
+      put2(x * 2, line, iiColor[c]);
     }
   }
 }
@@ -247,7 +316,7 @@ void GSDisplay::drawDoubleHires(uint8_t lastLine)
 {
   uint16_t page = graphicsPage(0x2000);
   bool mono = mmu->newvideo & 0x20;
-  uint32_t black = appleColor(0), white = appleColor(15);
+  gspixel_t black = iiColor[0], white = iiColor[15];
   for (uint8_t line = 0; line < lastLine; line++) {
     uint16_t a = page + hiresLine(line);
     uint8_t bits[560];
@@ -269,9 +338,9 @@ void GSDisplay::drawDoubleHires(uint8_t lastLine)
       // and the result is a lores color with its bits rotated
       uint8_t nibble = bits[x] | (bits[x + 1] << 1) | (bits[x + 2] << 2) |
         (bits[x + 3] << 3);
-      uint32_t rgb = appleColor(unswizzle(nibble));
-      for (uint8_t i = 0; i < 4; i++)
-        put(x + i, line, rgb);
+      gspixel_t c = iiColor[unswizzle(nibble) & 0x0F];
+      put2(x, line, c);
+      put2(x + 2, line, c);
     }
   }
 }
@@ -290,20 +359,27 @@ void GSDisplay::drawSuperHires()
 
     // A color is two bytes: green and blue in the first, red in the
     // low nibble of the second (Figure 4-20, p. 94)
-    uint32_t colors[16];
+    gspixel_t colors[16];
     for (uint8_t i = 0; i < 16; i++)
-      colors[i] = rgb12(((pal[i * 2 + 1] & 0x0F) << 8) | pal[i * 2]);
+      colors[i] = pixel(rgb12(((pal[i * 2 + 1] & 0x0F) << 8) | pal[i * 2]));
 
-    uint32_t *out = &frame[GS_SHR_Y + line][GS_SHR_X];
+    gspixel_t *out = &frame[GS_SHR_Y + line][GS_SHR_X];
     if (scb & 0x80) {
       // 640 mode: four pixels per byte, leftmost in the high bits. Each
       // pixel in a group of four picks from its own quarter of the
       // palette: $8-$B, $C-$F, $0-$3, then $4-$7 (Table 4-21, p. 96).
       for (uint8_t i = 0; i < 160; i++) {
+#ifdef GS_SMALL_FRAME
+        // pixel blending
+        uint8_t b = src[i];
+        *out++ = blend565(colors[8 + (b >> 6)], colors[12 + ((b >> 4) & 3)]);
+        *out++ = blend565(colors[0 + ((b >> 2) & 3)], colors[4 + (b & 3)]);
+#else
         for (uint8_t p = 0; p < 4; p++) {
           uint8_t v = (src[i] >> (6 - p * 2)) & 3;
           *out++ = colors[((p + 2) & 3) * 4 + v];
         }
+#endif
       }
     } else {
       // 320 mode: two pixels per byte, high nibble first, each two of
@@ -319,7 +395,9 @@ void GSDisplay::drawSuperHires()
             v = last;
           last = v;
           *out++ = colors[v];
+#ifndef GS_SMALL_FRAME
           *out++ = colors[v];
+#endif
         }
       }
     }

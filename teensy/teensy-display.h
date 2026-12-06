@@ -38,6 +38,14 @@ class TeensyDisplay : public PhysicalDisplay {
   virtual void cachePixel(uint16_t x, uint16_t y, uint8_t color);
 
   uint32_t frameCount();
+
+  // The ILI9341's 320x240 RGB565 frame buffer, which the IIgs draws
+  // into, or NULL on the RA8875
+  uint16_t *frame16();
+
+  // The //e's low battery warning, in the bezel above the picture: shown,
+  // or a redraw of the bezel's image
+  void drawBatteryWarning(bool show);
  private:
   virtual void drawPixel(uint16_t x, uint16_t y, uint16_t color);
   virtual void drawPixel(uint16_t x, uint16_t y, uint8_t r, uint8_t g, uint8_t b);

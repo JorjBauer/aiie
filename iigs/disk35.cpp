@@ -1,10 +1,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <fcntl.h>
-#include <unistd.h>
-
 #include "disk35.h"
+#include "gsalloc.h"
+#include "globals.h"
+#include "filemanager.h"
 
 // The 64 disk bytes for 6-bit values, the same table 16-sector 5.25"
 // disks use
@@ -88,6 +88,9 @@ Disk35::Disk35()
   dataOffset = 0;
   path = NULL;
   memset(tracks, 0, sizeof(tracks));
+  lastTrack = NULL;
+  lastCell = 0;
+  lastPos = 0;
 }
 
 Disk35::~Disk35()
@@ -105,24 +108,25 @@ bool Disk35::insert(const char *path)
   eject();
 
   bool locked = false;
-  fd = open(path, O_RDWR);
-  if (fd < 0) {
-    fd = open(path, O_RDONLY);
-    locked = true;
-  }
+  if (!g_filemanager)
+    return false;
+  fd = g_filemanager->openFile(path);
   if (fd < 0)
     return false;
 
   // A .2mg image's header has the block map and whether it's
   // a locked volume. It has to be ProDOS order (format 1).
-  off_t fileSize = lseek(fd, 0, SEEK_END);
-  uint32_t size = (uint32_t)fileSize;
+  int end = g_filemanager->lseek(fd, 0, SEEK_END);
+  uint32_t fileSize = (end > 0) ? (uint32_t)end : 0;
+  uint32_t size = fileSize;
   dataOffset = 0;
   uint8_t h[64];
-  if (pread(fd, h, sizeof(h), 0) == (ssize_t)sizeof(h) &&
+  if (fileSize >= sizeof(h) &&
+      g_filemanager->lseek(fd, 0, SEEK_SET) == 0 &&
+      g_filemanager->read(fd, h, sizeof(h)) == (int)sizeof(h) &&
       !memcmp(h, "2IMG", 4)) {
     if (le32(&h[12]) != 1) {
-      close(fd);
+      g_filemanager->closeFile(fd);
       fd = -1;
       return false;
     }
@@ -137,22 +141,25 @@ bool Disk35::insert(const char *path)
   }
 
   if ((size != 819200 && size != 409600) || dataOffset + size > fileSize) {
-    close(fd);
+    g_filemanager->closeFile(fd);
     fd = -1;
     return false;
   }
 
-  image = (uint8_t *)malloc(size);
-  if (pread(fd, image, size, dataOffset) != (ssize_t)size) {
-    free(image);
+  image = (uint8_t *)gsCalloc(size, 1);
+  if (!image ||
+      g_filemanager->lseek(fd, dataOffset, SEEK_SET) != (int)dataOffset ||
+      g_filemanager->read(fd, image, size) != (int)size) {
+    if (image)
+      gsFree(image);
     image = NULL;
-    close(fd);
+    g_filemanager->closeFile(fd);
     fd = -1;
     return false;
   }
   imageSize = size;
   sides = (size == 819200) ? 2 : 1;
-  blockDirty = (bool *)calloc(size / 512, sizeof(bool));
+  blockDirty = (bool *)gsCalloc(size / 512, sizeof(bool));
   writeProtect = locked;
   switched = true;
   badSectors = 0;
@@ -165,13 +172,13 @@ void Disk35::eject()
   if (image) {
     flush();
     freeTracks();
-    free(image);
-    free(blockDirty);
+    gsFree(image);
+    gsFree(blockDirty);
     image = NULL;
     blockDirty = NULL;
   }
   if (fd >= 0) {
-    close(fd);
+    g_filemanager->closeFile(fd);
     fd = -1;
   }
   imageSize = 0;
@@ -183,8 +190,10 @@ void Disk35::eject()
 
 void Disk35::freeTracks()
 {
+  lastTrack = NULL;
   for (int i = 0; i < 160; i++) {
-    free(tracks[i].bits);
+    if (tracks[i].bits)
+      gsFree(tracks[i].bits);
     tracks[i].bits = NULL;
     tracks[i].dirty = false;
   }
@@ -206,10 +215,13 @@ bool Disk35::flush()
   for (uint32_t b = 0; b < imageSize / 512; b++) {
     if (!blockDirty[b])
       continue;
-    if (pwrite(fd, image + b * 512, 512, dataOffset + b * 512) != 512)
+    uint32_t at = dataOffset + b * 512;
+    if (g_filemanager->lseek(fd, at, SEEK_SET) != (int)at ||
+        g_filemanager->write(fd, image + b * 512, 512) != 512)
       ok = false;
     blockDirty[b] = false;
   }
+  g_filemanager->flush();
   return ok;
 }
 
@@ -319,12 +331,32 @@ void Disk35::lines(uint8_t addr)
     head = 1;
 }
 
+// Where a cell is on its track. The IWM almost always asks for the cell
+// after the last one, so we step from there instead of dividing: a
+// 64-bit divide is a library call on the Teensy, and this runs for
+// every bit, so we need to keep the overhead to a minimum.
+uint32_t Disk35::position(Track *t, int64_t cell)
+{
+  uint32_t pos;
+  if (t == lastTrack && cell == lastCell + 1) {
+    pos = lastPos + 1;
+    if (pos >= t->count)
+      pos = 0;
+  } else {
+    pos = (uint32_t)(cell % t->count);
+  }
+  lastTrack = t;
+  lastCell = cell;
+  lastPos = pos;
+  return pos;
+}
+
 uint8_t Disk35::readBit(int64_t cell)
 {
   if (!spinning())
     return 0;
   Track *t = track(cylinder, head);
-  uint32_t pos = cell % t->count;
+  uint32_t pos = position(t, cell);
   return (t->bits[pos >> 3] >> (7 - (pos & 7))) & 1;
 }
 
@@ -333,7 +365,7 @@ void Disk35::writeBit(int64_t cell, uint8_t bit)
   if (!spinning() || writeProtect)
     return;
   Track *t = track(cylinder, head);
-  uint32_t pos = cell % t->count;
+  uint32_t pos = position(t, cell);
   uint8_t mask = 0x80 >> (pos & 7);
   if (bit)
     t->bits[pos >> 3] |= mask;
@@ -451,7 +483,7 @@ struct BitWriter {
 void Disk35::buildTrack(uint8_t cyl, uint8_t side, Track *t)
 {
   t->count = cellsOnCylinder(cyl);
-  t->bits = (uint8_t *)calloc((t->count + 7) / 8, 1);
+  t->bits = (uint8_t *)gsCalloc((t->count + 7) / 8, 1);
   t->dirty = false;
   // The back side of a single-sided disk is blank
   if (side >= sides)

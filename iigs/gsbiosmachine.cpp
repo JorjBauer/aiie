@@ -3,7 +3,13 @@
 #include "gsbiosmachine.h"
 #include "gsmmu.h"
 #include "cpu816.h"
-#include "apple/hd32.h"
+#include "hd32.h"
+#include "globals.h"
+
+bool GSBIOSMachine::hasFeature(uint8_t f)
+{
+  return f == BIOS_PADDLES && g_paddles != NULL;
+}
 
 GSBIOSMachine::GSBIOSMachine(GSMMU *mmu, Cpu816 *cpu, HD32 *hd32)
 {

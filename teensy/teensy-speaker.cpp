@@ -7,6 +7,7 @@
 #include "globals.h"
 #include "wsola-speaker.h"
 #include "applevm.h"
+#include "doc5503.h"
 
 TeensyAudio audioDriver;
 AudioMixer4             mixer2;
@@ -22,6 +23,9 @@ AudioConnection         patchCord4(mixer1, 0, i2s, 0);
 #define LOWVAL  ((int16_t)-0x4FFF)
 
 static volatile uint8_t audioRunning = 0;
+
+DOC5503 * volatile g_gsDoc = NULL;
+volatile uint32_t g_audioCycles = 0;
 
 TeensySpeaker::TeensySpeaker(uint8_t sda, uint8_t scl) : PhysicalSpeaker()
 {
@@ -78,6 +82,7 @@ void TeensySpeaker::mixOutput(uint8_t v) {}
 // block size from the internal 256-sample analysis frame.
 void TeensyAudio::update(void)
 {
+  uint32_t startCycles = ARM_DWT_CYCCNT;
   audio_block_t *block = allocate();
   if (!block) return;
 
@@ -121,6 +126,20 @@ void TeensyAudio::update(void)
 
   __enable_irq();
 
+  // The DOC turns interrupts off and back on around its own ring
+  // buffer, so this has to be outside the section above
+  if (g_gsDoc) {
+    int16_t docBuf[AUDIO_BLOCK_SAMPLES];
+    g_gsDoc->renderToBuffer(docBuf, AUDIO_BLOCK_SAMPLES);
+    for (int i = 0; i < AUDIO_BLOCK_SAMPLES; i++) {
+      int32_t mixed = (int32_t)block->data[i] + (int32_t)docBuf[i];
+      if (mixed > 0x7FFF) mixed = 0x7FFF;
+      if (mixed < -0x7FFF) mixed = -0x7FFF;
+      block->data[i] = (int16_t)mixed;
+    }
+  }
+
   transmit(block, 0);
   release(block);
+  g_audioCycles += ARM_DWT_CYCCNT - startCycles;
 }

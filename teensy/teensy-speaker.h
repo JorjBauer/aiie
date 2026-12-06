@@ -4,6 +4,13 @@
 #include <AudioStream.h>
 #include "physicalspeaker.h"
 
+class DOC5503;
+
+extern DOC5503 * volatile g_gsDoc;
+
+// CPU cycles spent in the audio interrupt, for the IIgs's status line
+extern volatile uint32_t g_audioCycles;
+
 class TeensyAudio : public AudioStream {
  public:
   TeensyAudio(void) : AudioStream(0, NULL) {}

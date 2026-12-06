@@ -30,7 +30,7 @@ The MD5 sums of those files are:
 * 003a780b461c96ae3e72861ed0f4d3d9 apple2e.rom
 * 2020aa1413ff77fe29353f3ee72dc295 disk.rom
 
-The IIgs build (aiie-sdl's --gs) also needs the IIgs's ROM 3, banks $FC to $FF, as iigs-rom3.rom. Mine came from two chip dumps; see tests/test-gsrom.cpp if you need to do the same. Its MD5 sum is:
+The IIgs (aiie-sdl's --gs, and the Teensy build) also needs the IIgs's ROM 3, banks $FC to $FF, as iigs-rom3.rom. Mine came from two chip dumps; see tests/test-gsrom.cpp if you need to do the same. Its MD5 sum is:
 
 * ba89edf2729a28a17cd9e0f7a0ac9a39 iigs-rom3.rom
 
@@ -151,19 +151,6 @@ As the name implies, this requires that SDL is installed and in /usr/local/lib. 
 
 When running, F10 enters the BIOS.
 
-# Building (on Linux)
-
-Years ago I experimented with Aiie running under a handmade OS on a Raspberry Pi Zero W; the hardware is decent, and cheap. I just don't want Linux in the way. So I built JOSS (see [my Hackaday page about JOSS](https://hackaday.io/project/19925-aiie-an-embedded-apple-e-emulator/log/87286-entry-18-pi-zero-w-and-joss)). 
-
-Well, performance under JOSS is poor, so I built a Linux framebuffer wrapper for Aiie so that I can do performance testing on the Zero W, directly between JOSS and Linux. 
-
-```
-$ make linuxfb
-$ ./linuxfb
-```
-
-There's no guarantee that this will still build; I don't have that environment any longer, and haven't tried to maintain it. I will probably purge it from the master branch in the future and it can live on in the git history.
-
 # Building for the web or electron
 
 You'll find a good number of #ifdefs related to EMSCRIPTEN in the code, but no WASM build here.
@@ -236,8 +223,6 @@ while the third says
 This *requires* TeensyDuino 1.54 beta 5 or later for SdFat long file name support and raw USB keyboard scancode support (see Environment and Libraries above).
 
 Audio runs with its own internal resampler (WSOLA-based) which should keep it sounding reasonable, even if you tell Aiie to run at a different clock speed.
-
-The LinuxFB build is currently unmaintained and definitely broken.
 
 Disk write protection isn't implemented.
 

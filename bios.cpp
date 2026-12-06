@@ -1136,9 +1136,36 @@ uint8_t BIOS::displayScreen(bool redraw, int key)
 #define PADBOX_Y 60
 #define PADBOX_W 101
 
-void BIOS::drawPaddles()
+// Where the paddles' dot is, so we can erase just the dot when it moves
+static uint16_t dotX, dotY;
+static bool dotShown = false;
+
+// The parts that redraw as the paddles move. The analog readings jitter
+// by a count or so all the time, and repainting the whole screen for
+// each change is crazy; the panel's DMA sends the screen while it's
+// half drawn...
+static void drawPaddleValues(uint8_t px, uint8_t py)
 {
   char buf[24];
+  snprintf(buf, sizeof(buf), "X: %3d", px);
+  put(8, LCOL, buf, ST_NORMAL);
+  snprintf(buf, sizeof(buf), "Y: %3d", py);
+  put(9, LCOL, buf, ST_NORMAL);
+
+  if (dotShown)
+    rect(dotX, dotY, 2, 2, C_BLACK);
+  uint16_t cx = PADBOX_X + PADBOX_W / 2, cy = PADBOX_Y + PADBOX_W / 2;
+  rect((uint16_t)(cx - 4), cy, 9, 1, C_GRAY);
+  rect(cx, (uint16_t)(cy - 4), 1, 9, C_GRAY);
+  dotX = (uint16_t)(PADBOX_X + 1 + ((uint32_t)px * (PADBOX_W - 3)) / 255);
+  dotY = (uint16_t)(PADBOX_Y + 1 + ((uint32_t)py * (PADBOX_W - 3)) / 255);
+  rect(dotX, dotY, 2, 2, C_WHITE);
+  dotShown = true;
+  g_display->flush();
+}
+
+void BIOS::drawPaddles()
+{
   uint8_t px = g_paddles->paddle0(), py = g_paddles->paddle1();
 
   clear(" PADDLES ");
@@ -1147,11 +1174,6 @@ void BIOS::drawPaddles()
   put(4, LCOL, "Paddle Y", sel == PD_Y ? ST_INV : ST_NORMAL);
   put(4, 13, g_invertPaddleY ? "inverted" : "normal", ST_NORMAL);
 
-  snprintf(buf, sizeof(buf), "X: %3d", px);
-  put(8, LCOL, buf, ST_NORMAL);
-  snprintf(buf, sizeof(buf), "Y: %3d", py);
-  put(9, LCOL, buf, ST_NORMAL);
-
   put(12, 2, "Move the paddles or", ST_DIM);
   put(13, 2, "the mouse to test.", ST_DIM);
   put(19, 2, "Up/Down move, L/R flip. Esc to return.", ST_DIM);
@@ -1159,27 +1181,21 @@ void BIOS::drawPaddles()
   // Draw the target for the paddle position
   rect(PADBOX_X, PADBOX_Y, PADBOX_W, PADBOX_W, C_BLACK);
   frame(PADBOX_X, PADBOX_Y, PADBOX_W, PADBOX_W, C_WHITE);
-  {
-    uint16_t cx = PADBOX_X + PADBOX_W / 2, cy = PADBOX_Y + PADBOX_W / 2;
-    rect((uint16_t)(cx - 4), cy, 9, 1, C_GRAY);
-    rect(cx, (uint16_t)(cy - 4), 1, 9, C_GRAY);
-    uint16_t dx = (uint16_t)(PADBOX_X + 1 + ((uint32_t)px * (PADBOX_W - 3)) / 255);
-    uint16_t dy = (uint16_t)(PADBOX_Y + 1 + ((uint32_t)py * (PADBOX_W - 3)) / 255);
-    rect(dx, dy, 2, 2, C_WHITE);
-  }
-  g_display->flush();
+  dotShown = false;
+  drawPaddleValues(px, py);
 }
 
 uint8_t BIOS::paddlesScreen(bool redraw, int key)
 {
   static uint8_t lastX = 0, lastY = 0;
   bool paint = redraw;
+  bool moved = false;
 
   uint8_t px = g_paddles->paddle0(), py = g_paddles->paddle1();
   if (px != lastX || py != lastY) {
     lastX = px;
     lastY = py;
-    paint = true;
+    moved = true;
   }
 
   switch (key) {
@@ -1206,7 +1222,10 @@ uint8_t BIOS::paddlesScreen(bool redraw, int key)
     break;
   }
 
-  if (paint) drawPaddles();
+  if (paint)
+    drawPaddles();
+  else if (moved)
+    drawPaddleValues(px, py);
   return SCR_PADDLES;
 }
 

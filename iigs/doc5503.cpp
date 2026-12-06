@@ -28,7 +28,15 @@
 
 #define TICKS_PER_SLOT 16
 #define MASTER_HZ 14318180.0
+#ifdef TEENSYDUINO
+#include <AudioStream.h>
+// The Teensy's audio library plays at 44117.6Hz. At 44100 we'd fall
+// behind it by 17 samples a second, and the ring would run dry and
+// stop to prime again every few minutes.
+#define SAMPLE_RATE AUDIO_SAMPLE_RATE_EXACT
+#else
 #define SAMPLE_RATE 44100
+#endif
 #define TICKS_PER_SAMPLE (MASTER_HZ / SAMPLE_RATE)
 
 // How much to buffer before we start playing: twice a callback's worth
@@ -63,6 +71,7 @@ void DOC5503::Reset()
   memset(regs + R_CONTROL, CTL_HALT, 32);
   memset(acc, 0, sizeof(acc));
   memset(pending, 0, sizeof(pending));
+  irqDirty = true;
   volume = 0;
 }
 
@@ -136,6 +145,7 @@ void DOC5503::step(int i)
     if (regs[R_CONTROL + i] & CTL_M1)
       acc[i] = 0;
     pending[i] = true;
+    irqDirty = true;
     if (mode == MODE_SWAP)
       regs[R_CONTROL + (i ^ 1)] &= ~CTL_HALT;
     return;
@@ -156,6 +166,7 @@ void DOC5503::endOfTable(int i)
   uint8_t mode = regs[R_CONTROL + i] & CTL_MODE;
 
   pending[i] = true;
+  irqDirty = true;
   switch (mode) {
   case MODE_FREE:
     acc[i] -= end;
@@ -184,10 +195,14 @@ void DOC5503::endOfTable(int i)
 
 bool DOC5503::irq()
 {
-  for (int i = 0; i < 32; i++)
-    if (pending[i] && (regs[R_CONTROL + i] & CTL_IE))
-      return true;
-  return false;
+  if (irqDirty) {
+    irqCached = false;
+    for (int i = 0; i < 32 && !irqCached; i++)
+      if (pending[i] && (regs[R_CONTROL + i] & CTL_IE))
+        irqCached = true;
+    irqDirty = false;
+  }
+  return irqCached;
 }
 
 uint8_t DOC5503::read(uint8_t reg)
@@ -201,6 +216,7 @@ uint8_t DOC5503::read(uint8_t reg)
     for (int i = 0; i < 32; i++) {
       if (pending[i] && (regs[R_CONTROL + i] & CTL_IE)) {
         pending[i] = false;
+        irqDirty = true;
         return 0x41 | (i << 1);
       }
     }
@@ -218,6 +234,7 @@ uint8_t DOC5503::read(uint8_t reg)
 
 void DOC5503::write(uint8_t reg, uint8_t v)
 {
+  irqDirty = true;   // (a control register's IE, among others)
   if (reg >= R_DATA && reg < R_DATA + 32)
     return;   // read-only (p. 111)
   if (reg == R_OIR || reg == R_AD)

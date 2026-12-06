@@ -6,7 +6,6 @@ LDFLAGS=-L/usr/local/lib -L/opt/homebrew/lib
 include $(dir $(lastword $(MAKEFILE_LIST)))aiie.mk
 
 SDLLIBS=-lSDL2 -lpthread -lz
-FBLIBS=-lpthread
 
 CFLAGS=-Wall -I/usr/include/SDL2 -I .. $(AIIE_CFLAGS) -I/usr/local/include/SDL2 -I/opt/homebrew/include/SDL2 -g -O2 -DSUPPRESSREALTIME -DSTATICALLOC -DAIIE -DAIIE_DEBUGGER
 CXXFLAGS=-Wall -I/usr/include/SDL2 -I .. $(AIIE_CFLAGS) -I/usr/local/include/SDL2 -I/opt/homebrew/include/SDL2 -g -O2 -DSUPPRESSREALTIME -DSTATICALLOC -DAIIE -DAIIE_DEBUGGER
@@ -16,10 +15,6 @@ TSRC=cpu.cpp util/testharness.cpp
 COMMONSRCS=$(AIIE_CORE_SRCS)
 
 COMMONOBJS=$(AIIE_CORE_OBJS)
-
-FBSRCS=linuxfb/linux-speaker.cpp linuxfb/fb-display.cpp linuxfb/linux-keyboard.cpp linuxfb/fb-paddles.cpp nix/nix-filemanager.cpp linuxfb/aiie.cpp linuxfb/linux-printer.cpp nix/nix-clock.cpp nix/nix-prefs.cpp
-
-FBOBJS=linuxfb/linux-speaker.o linuxfb/fb-display.o linuxfb/linux-keyboard.o linuxfb/fb-paddles.o nix/nix-filemanager.o linuxfb/aiie.o linuxfb/linux-printer.o nix/nix-clock.o nix/nix-prefs.o
 
 SDLSRCS=sdl/sdl-speaker.cpp sdl/sdl-display.cpp sdl/sdl-keyboard.cpp sdl/sdl-paddles.cpp nix/nix-filemanager.cpp sdl/aiie.cpp sdl/sdl-printer.cpp nix/nix-clock.cpp nix/nix-prefs.cpp nix/debug-socket.cpp sdl/sdl-mouse.cpp sdl/sdl-uthernet2.cpp sdl/usernet-bsd.cpp
 
@@ -35,7 +30,7 @@ ROMS=apple/applemmu-rom.h apple/diskii-rom.h apple/parallel-rom.h apple/hd32-rom
 # Some objects include the generated ROM headers, so every object waits
 # for them. Without this a parallel build of a fresh tree compiles those
 # files before the headers exist.
-$(COMMONOBJS) $(SDLOBJS) $(GSOBJS) $(FBOBJS): | roms
+$(COMMONOBJS) $(SDLOBJS) $(GSOBJS): | roms
 $(GSOBJS): | gsrom
 
 # ---- Teensy 4.1 firmware build (via arduino-cli) ----
@@ -66,11 +61,11 @@ TEENSY_SDIMAGE ?= AIIE.HEX
 # board in bootloader mode (you may need to press the button on the Teensy).
 PORT          ?=
 
-.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gs35 test-gs525 test-gstext test-gsvideo test-gskbd test-gsdoc test-gsirq test-gsrtc test-iwm
+.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gs35 test-gs525 test-gstext test-gsvideo test-gssmall test-gskbd test-gsdoc test-gsirq test-gsrtc test-iwm
 .PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage teensy-gsbench teensy-gsbench-upload gsrom
 
 all:
-	@echo You want \'make sdl\', \'make linuxfb\', or \'make teensy\'.
+	@echo You want \'make sdl\' or \'make teensy\'.
 
 # "make -s print-AIIE_CORE_SRCS" prints one variable, for build scripts
 # that can't include aiie.mk themselves
@@ -80,9 +75,6 @@ print-%:
 sdl: roms gsrom $(COMMONOBJS) $(SDLOBJS) $(GSOBJS)
 	g++ $(LDFLAGS) $(SDLLIBS) -o aiie-sdl $(COMMONOBJS) $(SDLOBJS) $(GSOBJS)
 
-linuxfb: roms $(COMMONOBJS) $(FBOBJS)
-	g++ $(LDFLAGS) $(FBLIBS) -o aiie-fb $(COMMONOBJS) $(FBOBJS)
-
 # Optional extra compiler flags, e.g. diagnostics:
 #   make teensy-install TEENSY_EXTRA_FLAGS=-DDEBUG_FlexSerial
 TEENSY_EXTRA_FLAGS ?=
@@ -90,7 +82,7 @@ TEENSY_EXTRA := $(if $(TEENSY_EXTRA_FLAGS),--build-property compiler.cpp.extra_f
 
 # Compile the Teensy firmware. ROM headers (built by 'roms') are symlinked
 # into the sketch folder, so they must exist before arduino-cli runs.
-teensy: roms
+teensy: roms gsrom
 	$(ARDUINO_CLI) compile --fqbn $(TEENSY_FQBN) --library $(CURDIR)/wozzle --output-dir $(TEENSY_BUILD) $(TEENSY_EXTRA) $(TEENSY_SKETCH)
 
 # One-time helper to install the libraries the sketch depends on.
@@ -104,7 +96,7 @@ teensy-libs:
 # reuses arduino-cli's build cache, so this is fast after 'make teensy'.
 # If the board isn't auto-detected, pass PORT=/dev/cu.usbmodemNNNN.
 # teensy-install is an alias for teensy-upload.
-teensy-upload teensy-install: roms
+teensy-upload teensy-install: roms gsrom
 	$(ARDUINO_CLI) compile --fqbn $(TEENSY_FQBN) --library $(CURDIR)/wozzle -u $(if $(PORT),-p $(PORT),) $(TEENSY_EXTRA) $(TEENSY_SKETCH)
 
 teensy-clean:
@@ -359,6 +351,17 @@ tests/test-gsvideo: $(GSVIDEOTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h i
 test-gsvideo: tests/test-gsvideo
 	./tests/test-gsvideo
 
+# GSDisplay's small frame (the Teensy's 320x240 RGB565), on the host.
+# ARGS=/some/dir also writes each screen there as a PPM.
+GSSMALLTEST_SRCS = tests/test-gssmall.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
+                   cpu816.cpp iigs/gsglobals.cpp
+
+tests/test-gssmall: $(GSSMALLTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h apple/textglyph.h
+	g++ -Wall -g -O2 -DGS_SMALL_FRAME -I . -I apple $(WOZCORE_CFLAGS) $(GSSMALLTEST_SRCS) -o tests/test-gssmall
+
+test-gssmall: tests/test-gssmall
+	./tests/test-gssmall $(ARGS)
+
 GSKBDTEST_SRCS =tests/test-gskbd.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
                 iigs/gsglobals.cpp
 
@@ -414,7 +417,7 @@ iigs/gsrom-rom.h: iigs-rom3.rom util/gengsrom.pl
 # apple/hd32rom.s, apple/mouserom.s and apple/parallelrom.s. The assembled
 # images are bundled in the tree, so no build needs an assembler;
 # "make firmware" rebuilds them after a source change.
-roms: apple2e.rom disk.rom parallel.rom hd32.rom mouse.rom
+roms: apple2e.rom disk.rom parallel.rom hd32.rom mouse.rom iigs/gsrom-rom.h
 	./util/genrom.pl apple2e.rom disk.rom parallel.rom hd32.rom mouse.rom
 
 # Reassemble the bundled card ROMs. Needs ca65 and ld65 (the cc65 suite).

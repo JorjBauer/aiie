@@ -4,7 +4,7 @@
 #include "gsmmu.h"
 #include "globals.h"
 #include "physicalspeaker.h"
-#include "apple/slot.h"
+#include "slot.h"
 #include "gsalloc.h"
 
 // bank selector offsets

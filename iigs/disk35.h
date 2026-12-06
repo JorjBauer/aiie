@@ -36,6 +36,11 @@
 // FIXME: steps and spin-up happen instantaneously, and I haven't tested
 // formatting disks or using single-sided ones yet. Writes get to the image
 // file only once the disk is ejected or the emulator quits.
+//
+// The image file loads via g_filemanager so this works on the Teensy
+// too. The image and its tracks come from gsCalloc (PSRAM there).
+// FIXME: the file manager can't open a file read-only, so a locked
+// disk is only one whose .2mg header says it should be...
 
 class Disk35 {
  public:
@@ -93,6 +98,7 @@ class Disk35 {
   };
 
   Track *track(uint8_t cyl, uint8_t side);
+  uint32_t position(Track *t, int64_t cell);
   void buildTrack(uint8_t cyl, uint8_t side, Track *t);
   bool decodeTrack(uint8_t cyl, uint8_t side, Track *t);
   uint32_t blockFor(uint8_t cyl, uint8_t side, uint8_t sector);
@@ -102,11 +108,16 @@ class Disk35 {
   uint32_t imageSize;
   uint8_t sides;
   bool *blockDirty;
-  int fd;
+  int8_t fd;
   uint32_t dataOffset;  // past a .2mg header
   char *path;           // the image file, NULL, or ""
 
   Track tracks[160];    // cylinder * 2 + side
+
+  // The last cell read or written, and where it was on its track
+  Track *lastTrack;
+  int64_t lastCell;
+  uint32_t lastPos;
 };
 
 #endif
