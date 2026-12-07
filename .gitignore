@@ -41,3 +41,4 @@ tests/test-iwm
 tests/iwm-disk.img
 tests/iwm-525.dsk
 tests/test-gsuthernet
+tests/test-gsprinter

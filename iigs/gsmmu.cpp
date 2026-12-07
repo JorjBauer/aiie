@@ -97,6 +97,7 @@ void GSMMU::coldStart()
   memset(doc.ram, 0, 0x10000);
   for (uint8_t n = 1; n < 8; n++)
     if (cards[n]) cards[n]->Reset();
+  scc.Reset();
   Reset();
 }
 
@@ -501,6 +502,8 @@ uint8_t GSMMU::ioRead(uint8_t reg)
   case 0x29: return newvideo;
   case 0x2B: return langsel;
   case 0x2D: return slotromsel;
+  case 0x38: case 0x39: case 0x3A: case 0x3B:
+    return scc.read(reg);
   case 0x2E: return vertCount() >> 1;
   case 0x2F: {
     int h = megaCycles() % 65;
@@ -598,6 +601,9 @@ void GSMMU::ioWrite(uint8_t reg, uint8_t v)
   case 0x29: newvideo = v; return;
   case 0x2B: langsel = v; return;
   case 0x2D: slotromsel = v & 0xF6; return;
+  case 0x38: case 0x39: case 0x3A: case 0x3B:
+    scc.write(reg, v);
+    return;
   case 0x30:
     if (g_speaker) g_speaker->toggle(megaCycles());
     return;

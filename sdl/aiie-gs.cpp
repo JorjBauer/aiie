@@ -98,6 +98,7 @@
 #include "debug-socket.h"
 #include "sdl-printer.h"
 #include "parallelcard.h"
+#include "imagewriter.h"
 #include "aiie-gs.h"
 #include "iigs/gsrom-rom.h"
 
@@ -789,6 +790,8 @@ int runIIgs(int argc, char *argv[], long debugPort, const char *title,
     g_printer = new SDLPrinter();
   SDLPrinter *printer = (SDLPrinter *)g_printer;
   biosMachine.setParallel(new ParallelCard(), havePrefs ? prefs.slotParallel : 0);
+  // An ImageWriter II on the printer port (port 1)
+  mmu.scc.attach(0, new ImageWriter());
 
   // From here on a quit (even the debug socket's exit()) saves
   // everything

@@ -9,6 +9,7 @@
 #include "iwm.h"
 #include "gsrtc.h"
 #include "doc5503.h"
+#include "scc8530.h"
 
 // The IIgs memory map: fast RAM in banks $00 to $0F (ROM 3 has 1MB on
 // the board), the Mega II's slow RAM in $E0 and $E1, and the ROM in
@@ -142,6 +143,7 @@ class GSMMU : public Bus816 {
   ADB adb;            // the keyboard, and $C026 and $C027
   IWM iwm;            // $C0E0-$C0EF
   GSRTC rtc;          // the clock chip, $C033 and $C034
+  SCC8530 scc;        // the serial ports, $C038-$C03B
 
  public:
   // Memory

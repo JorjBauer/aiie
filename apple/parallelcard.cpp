@@ -11,8 +11,8 @@
 // The two immediates in the ROM's output hook that hold the slot: "ldx #$Cn"
 // at $Cn06 and "ldy #$n0" at $Cn08. The source pins them with .assert, and
 // loadROM checks the opcodes before touching anything.
-#define PARROM_LDX_SLOT 0x06
-#define PARROM_LDY_SLOT 0x08
+#define PARROM_LDX_SLOT 0x08
+#define PARROM_LDY_SLOT 0x0A
 
 #ifdef TEENSYDUINO
 #include "teensy-println.h"

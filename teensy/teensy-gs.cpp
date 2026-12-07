@@ -51,6 +51,7 @@
 #include "uthernet2.h"
 #include "uthernet2interface.h"
 #include "parallelcard.h"
+#include "imagewriter.h"
 #include "teensy-printer.h"
 #include "teensy-testconsole.h"
 #include "teensy-hangwatch.h"
@@ -852,6 +853,7 @@ FLASHMEM const char *gsSetup()
   if (!g_printer)
     g_printer = new TeensyPrinter();
   biosMachine->setParallel(new ParallelCard(), prefs.slotParallel);
+  mmu->scc.attach(0, new ImageWriter());
   bios.setMachine(biosMachine);
   bios.setSwitcher(g_machineSwitcher);
 #ifdef AIIE_TEST_CONSOLE

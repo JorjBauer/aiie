@@ -23,7 +23,7 @@ SDLOBJS=sdl/sdl-speaker.o sdl/sdl-display.o sdl/sdl-keyboard.o sdl/sdl-paddles.o
 # The IIgs, which aiie-sdl runs with --gs or from the BIOS's Machine
 # row. These stay out of aiie.mk's core list so the other builds that
 # share it don't get them.
-GSOBJS=cpu816.o iigs/gsmmu.o iigs/adb.o iigs/iwm.o iigs/disk35.o iigs/disk525.o iigs/gsrtc.o iigs/doc5503.o iigs/gsdisplay.o iigs/gsbiosmachine.o sdl/sdl-gs-speaker.o sdl/aiie-gs.o
+GSOBJS=cpu816.o iigs/gsmmu.o iigs/scc8530.o apple/imagewriter.o iigs/adb.o iigs/iwm.o iigs/disk35.o iigs/disk525.o iigs/gsrtc.o iigs/doc5503.o iigs/gsdisplay.o iigs/gsbiosmachine.o sdl/sdl-gs-speaker.o sdl/aiie-gs.o
 
 ROMS=apple/applemmu-rom.h apple/diskii-rom.h apple/parallel-rom.h apple/hd32-rom.h apple/mouse-rom.h
 
@@ -61,7 +61,7 @@ TEENSY_SDIMAGE ?= AIIE.HEX
 # board in bootloader mode (you may need to press the button on the Teensy).
 PORT          ?=
 
-.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gs35 test-gs525 test-gstext test-gsvideo test-gssmall test-gskbd test-gsdoc test-gsirq test-gsuthernet test-gsrtc test-iwm
+.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gs35 test-gs525 test-gstext test-gsvideo test-gssmall test-gskbd test-gsdoc test-gsirq test-gsuthernet test-gsprinter test-gsrtc test-iwm
 .PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage teensy-gsbench teensy-gsbench-upload gsrom
 
 all:
@@ -300,7 +300,7 @@ GSWOZ_OBJS = apple/woz-serializer.o apple/wozhost-aiie.o $(WOZCORE_OBJS)
 # ROM= defaults to the image the IIgs build uses.
 ROM ?= iigs-rom3.rom
 # With EXPECT="text" it's a test, passing only if that's on the screen.
-GSROMTEST_SRCS = tests/test-gsrom.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
+GSROMTEST_SRCS = tests/test-gsrom.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
                  iigs/gsglobals.cpp cpu816.cpp apple/hd32.cpp nix/nix-filemanager.cpp
 
 tests/test-gsrom: $(GSROMTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h apple/hd32.h apple/hd32-rom.h
@@ -335,7 +335,7 @@ test-gs525: tests/test-gsrom
 	d="$(DISK)"; rm -f tests/gs525-disk.*; cp "$$d" "tests/gs525-disk.$${d##*.}" && \
 	./tests/test-gsrom -q -r "$(ROM)" -5 tests/gs525-disk.* -c $(if $(CYCLES),$(CYCLES),40) $(if $(EXPECT),-e "$(EXPECT)") $(ARGS)
 
-GSTEXTTEST_SRCS = tests/test-gstext.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
+GSTEXTTEST_SRCS = tests/test-gstext.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
                   cpu816.cpp iigs/gsglobals.cpp
 
 tests/test-gstext: $(GSTEXTTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h apple/textglyph.h apple/font.h
@@ -344,7 +344,7 @@ tests/test-gstext: $(GSTEXTTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iig
 test-gstext: tests/test-gstext
 	./tests/test-gstext
 
-GSVIDEOTEST_SRCS = tests/test-gsvideo.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
+GSVIDEOTEST_SRCS = tests/test-gsvideo.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
                    cpu816.cpp iigs/gsglobals.cpp
 
 tests/test-gsvideo: $(GSVIDEOTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h apple/textglyph.h
@@ -355,7 +355,7 @@ test-gsvideo: tests/test-gsvideo
 
 # GSDisplay's small frame (the Teensy's 320x240 RGB565), on the host.
 # ARGS=/some/dir also writes each screen there as a PPM.
-GSSMALLTEST_SRCS = tests/test-gssmall.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
+GSSMALLTEST_SRCS = tests/test-gssmall.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
                    cpu816.cpp iigs/gsglobals.cpp
 
 tests/test-gssmall: $(GSSMALLTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h apple/textglyph.h
@@ -364,7 +364,7 @@ tests/test-gssmall: $(GSSMALLTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h i
 test-gssmall: tests/test-gssmall
 	./tests/test-gssmall $(ARGS)
 
-GSKBDTEST_SRCS =tests/test-gskbd.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
+GSKBDTEST_SRCS =tests/test-gskbd.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
                 iigs/gsglobals.cpp
 
 tests/test-gskbd: $(GSKBDTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h
@@ -374,7 +374,7 @@ test-gskbd: tests/test-gskbd
 	./tests/test-gskbd
 
 # The Ensoniq DOC and the sound GLU: see tests/test-gsdoc.cpp
-GSDOCTEST_SRCS = tests/test-gsdoc.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
+GSDOCTEST_SRCS = tests/test-gsdoc.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
                  iigs/gsglobals.cpp
 
 tests/test-gsdoc: $(GSDOCTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h
@@ -383,7 +383,7 @@ tests/test-gsdoc: $(GSDOCTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h 
 test-gsdoc: tests/test-gsdoc
 	./tests/test-gsdoc
 
-GSIRQTEST_SRCS = tests/test-gsirq.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
+GSIRQTEST_SRCS = tests/test-gsirq.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
                  iigs/gsglobals.cpp
 
 tests/test-gsirq: $(GSIRQTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h
@@ -393,7 +393,7 @@ test-gsirq: tests/test-gsirq
 	./tests/test-gsirq
 
 # The Uthernet II for the IIgs
-GSU2TEST_SRCS = tests/test-gsuthernet.cpp apple/uthernet2.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp \
+GSU2TEST_SRCS = tests/test-gsuthernet.cpp apple/uthernet2.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp \
                 iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
                 cpu816.cpp iigs/gsglobals.cpp
 
@@ -403,7 +403,18 @@ tests/test-gsuthernet: $(GSU2TEST_SRCS) cpu816.h iigs/gsmmu.h apple/uthernet2.h
 test-gsuthernet: tests/test-gsuthernet
 	./tests/test-gsuthernet
 
-GSRTCTEST_SRCS = tests/test-gsrtc.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
+# The printer port: the SCC, the ImageWriter II, and PR#1
+GSPRINTTEST_SRCS = tests/test-gsprinter.cpp apple/imagewriter.cpp apple/fx80.cpp iigs/gsmmu.cpp \
+                   iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp \
+                   $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp iigs/gsglobals.cpp
+
+tests/test-gsprinter: $(GSPRINTTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/scc8530.h apple/imagewriter.h serialdevice.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSPRINTTEST_SRCS) -o tests/test-gsprinter
+
+test-gsprinter: tests/test-gsprinter
+	./tests/test-gsprinter $(ROM)
+
+GSRTCTEST_SRCS = tests/test-gsrtc.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
                  iigs/gsglobals.cpp
 
 tests/test-gsrtc: $(GSRTCTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h
@@ -412,7 +423,7 @@ tests/test-gsrtc: $(GSRTCTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h 
 test-gsrtc: tests/test-gsrtc
 	./tests/test-gsrtc
 
-IWMTEST_SRCS = tests/test-iwm.cpp iigs/gsmmu.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
+IWMTEST_SRCS = tests/test-iwm.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
                iigs/gsglobals.cpp nix/nix-filemanager.cpp
 
 tests/test-iwm: $(IWMTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h
