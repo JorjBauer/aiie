@@ -4,12 +4,15 @@
 #define WIDTH (384)       // width of printer, in dots
 #define NATIVEWIDTH 960 // 
 
-#define RXPIN 19
+// The printer header, J1-PRTR: pin 1 is Teensy pin 18 (we send), pin 2 is
+// pin 19 (unused), pin 3 is ground
 #define TXPIN 18
 
-TeensyPrinter::TeensyPrinter()
+// Use FlexIO to send using hardware, so we're not disabling IRQs to use
+// SoftwareSerial. The ESP-01 would overflow if we did.
+FLASHMEM TeensyPrinter::TeensyPrinter()
 {
-  ser = new SoftwareSerial(RXPIN, TXPIN, false);
+  ser = new FlexSerial(-1, TXPIN);
   ser->begin(19200);
   char buf[5] = { 27, '@',
 		  27, '3', 8
@@ -17,15 +20,15 @@ TeensyPrinter::TeensyPrinter()
   ser->write((uint8_t *)buf, sizeof(buf));
 }
 
-TeensyPrinter::~TeensyPrinter()
+FLASHMEM TeensyPrinter::~TeensyPrinter()
 {
 }
 
-void TeensyPrinter::update()
+FLASHMEM void TeensyPrinter::update()
 {
 }
 
-void TeensyPrinter::addLine(uint8_t *rowOfBits)
+FLASHMEM void TeensyPrinter::addLine(uint8_t *rowOfBits)
 {
   if (!ser)
     return;
@@ -71,7 +74,7 @@ void TeensyPrinter::addLine(uint8_t *rowOfBits)
   //  ser->write(10); // linefeed @ the end
 }
 
-void TeensyPrinter::moveDownPixels(uint8_t p)
+FLASHMEM void TeensyPrinter::moveDownPixels(uint8_t p)
 {
   if (!ser)
     return;

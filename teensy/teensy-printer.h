@@ -2,7 +2,7 @@
 #define __TEENSY_PRINTER_H
 
 #include <stdlib.h>
-#include <SoftwareSerial.h>
+#include <FlexSerial.h>
 
 #include "physicalprinter.h"
 
@@ -19,7 +19,7 @@ class TeensyPrinter : public PhysicalPrinter {
 
  private:
   uint16_t ypos;
-  SoftwareSerial *ser;
+  FlexSerial *ser;
 };
 
 #endif

@@ -8,6 +8,7 @@
 #include "teensy-keyboard.h"
 #include "teensy-mouse.h"
 #include "teensy-speaker.h"
+#include "teensy-printer.h"
 #include "teensy-paddles.h"
 #include "teensy-filemanager.h"
 #include "teensy-usb.h"
@@ -448,7 +449,7 @@ FLASHMEM void setup()
   analogReadAveraging(4); // ?? dunno if we need this or not.
 
   println("creating virtual hardware");
-  g_speaker = new TeensySpeaker(18, 19); // FIXME abstract constants
+  g_speaker = new TeensySpeaker();
 
   println(" fm");
   // First create the filemanager - the interface to the host file system.
@@ -537,8 +538,7 @@ FLASHMEM void setup()
   }
 
   // Bring up the ESP8266 network co-processor if the Uthernet card is enabled.
-  // The link is half-duplex SoftwareSerial on the free A4/A5 pins:
-  //   ESP TXD -> Teensy pin 19 (we receive), ESP RXD -> Teensy pin 18 (we send).
+  // That link is Serial3.
   // This happens before AppleVM is constructed so the card sees its backend on
   // the first access; if the card is enabled later (from the BIOS) the exit
   // path calls bringUpUthernet() again.
@@ -550,6 +550,10 @@ FLASHMEM void setup()
   // video driver, floppy, paddles, whatever).
   println(" vm");
   Serial.flush();
+  // The parallel card's printer (the //e's FX-80) goes out the printer
+  // header, J1-PRTR, to a thermal printer (teensy-printer.cpp)
+  g_printer = new TeensyPrinter();
+
   g_vm = new AppleVM();
   bios.setMachine((AppleVM *)g_vm);
   ((AppleVM *)g_vm)->setSaver(writePrefs);

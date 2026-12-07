@@ -20,7 +20,7 @@ class TeensyAudio : public AudioStream {
 
 class TeensySpeaker : public PhysicalSpeaker {
  public:
-  TeensySpeaker(uint8_t sda, uint8_t scl);
+  TeensySpeaker();
   virtual ~TeensySpeaker();
 
   virtual void begin();

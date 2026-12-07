@@ -28,7 +28,7 @@ static volatile uint8_t audioRunning = 0;
 DOC5503 * volatile g_gsDoc = NULL;
 volatile uint32_t g_audioCycles = 0;
 
-TeensySpeaker::TeensySpeaker(uint8_t sda, uint8_t scl) : PhysicalSpeaker()
+TeensySpeaker::TeensySpeaker() : PhysicalSpeaker()
 {
   toggleState = false;
   mixerValue = 0x80;
