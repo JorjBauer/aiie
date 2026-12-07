@@ -21,6 +21,7 @@
 ParallelCard::ParallelCard()
 {
   fx80 = new Fx80();
+  slot = 0;
 }
 
 ParallelCard::~ParallelCard()
@@ -77,6 +78,7 @@ void ParallelCard::loadROM(uint8_t *toWhere)
 #endif
     return;
   }
-  toWhere[PARROM_LDX_SLOT + 1] = 0xC0 + g_slotParallel;
-  toWhere[PARROM_LDY_SLOT + 1] = g_slotParallel << 4;
+  uint8_t n = slot ? slot : g_slotParallel;
+  toWhere[PARROM_LDX_SLOT + 1] = 0xC0 + n;
+  toWhere[PARROM_LDY_SLOT + 1] = n << 4;
 }

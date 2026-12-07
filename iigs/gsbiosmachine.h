@@ -7,6 +7,8 @@ class GSMMU;
 class Cpu816;
 class HD32;
 class Uthernet2;
+class ParallelCard;
+class Slot;
 
 // Two IWM 3.5" drives (slot 5), 2 5.25" drives (slot 6), HD32 card's two
 // drives (slot 7). Slots are configured via the actual IIgs control panel,
@@ -36,15 +38,18 @@ class GSBIOSMachine : public BIOSMachine {
   virtual void warmReset();
   virtual void coldReboot();
 
+  // The cards, in the order they're set up, in slots 1-4
   void setUthernet(Uthernet2 *card, uint8_t slot, void (*changed)(uint8_t slot));
-  uint8_t uthernetSlot() { return u2Slot; }
-  virtual uint8_t cardCount() { return u2 ? 1 : 0; }
-  virtual const char *cardName(uint8_t c) { return "Uthernet II"; }
-  virtual uint8_t cardSlot(uint8_t c) { return u2Slot; }
-  virtual bool cardSlotAllowed(uint8_t c, uint8_t slot) { return slot <= 4; }
+  void setParallel(ParallelCard *card, uint8_t slot);
+  uint8_t uthernetSlot() { return u2Card >= 0 ? cards[u2Card].slot : 0; }
+  uint8_t parallelSlot() { return parCard >= 0 ? cards[parCard].slot : 0; }
+  virtual uint8_t cardCount() { return nCards; }
+  virtual const char *cardName(uint8_t c) { return c < nCards ? cards[c].name : ""; }
+  virtual uint8_t cardSlot(uint8_t c) { return c < nCards ? cards[c].slot : 0; }
+  virtual bool cardSlotAllowed(uint8_t c, uint8_t slot);
   virtual void setCardSlot(uint8_t c, uint8_t slot);
   virtual const char *cardHelp(uint8_t line);
-  virtual int networkCard() { return u2 ? 0 : -1; }
+  virtual int networkCard() { return u2Card; }
 
   // The front end's own saving (its disks, settings, and battery RAM
   // files), for saveEverything()
@@ -52,9 +57,17 @@ class GSBIOSMachine : public BIOSMachine {
   virtual void saveEverything() { if (saver) saver(); }
 
  private:
-  Uthernet2 *u2;
-  uint8_t u2Slot;
-  void (*u2Changed)(uint8_t slot);
+  struct Card {
+    const char *name;
+    Slot *card;
+    uint8_t slot;                   // 0: not installed
+    void (*changed)(uint8_t slot);  // or NULL
+  };
+  Card cards[2];
+  uint8_t nCards;
+  int u2Card, parCard;   // their places in cards[], or -1
+  ParallelCard *parallel;
+  int addCard(const char *name, Slot *card, uint8_t slot, void (*changed)(uint8_t slot));
   void (*saver)();
   enum { K_35, K_525, K_HD };
   struct Drive {

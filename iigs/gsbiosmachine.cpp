@@ -8,6 +8,7 @@
 // (RAM1 is tight)
 
 #include "gsbiosmachine.h"
+#include "parallelcard.h"
 #include "gsmmu.h"
 #include "cpu816.h"
 #include "hd32.h"
@@ -24,7 +25,7 @@ FLASHMEM bool GSBIOSMachine::hasFeature(uint8_t f)
   if (f == BIOS_CARDS)
     return cardCount() > 0;
   if (f == BIOS_NETWORK)
-    return u2 != NULL;
+    return u2Card >= 0;
   return f == BIOS_PADDLES && g_paddles != NULL;
 }
 
@@ -34,9 +35,9 @@ FLASHMEM GSBIOSMachine::GSBIOSMachine(GSMMU *mmu, Cpu816 *cpu, HD32 *hd32)
   this->cpu = cpu;
   this->hd32 = hd32;
   saver = NULL;
-  u2 = NULL;
-  u2Slot = 0;
-  u2Changed = NULL;
+  nCards = 0;
+  u2Card = parCard = -1;
+  parallel = NULL;
 
   // The IWM has just one 3.5" drive for now (see IWM::IWM), so we only
   // list the second if it's actually "there"
@@ -128,34 +129,68 @@ FLASHMEM void GSBIOSMachine::coldReboot()
   cpu->Reset();
 }
 
+FLASHMEM int GSBIOSMachine::addCard(const char *name, Slot *card, uint8_t slot,
+                                    void (*changed)(uint8_t slot))
+{
+  if (nCards >= sizeof(cards) / sizeof(cards[0]))
+    return -1;
+  int c = nCards++;
+  cards[c].name = name;
+  cards[c].card = card;
+  cards[c].slot = 0;
+  cards[c].changed = changed;
+  setCardSlot((uint8_t)c, slot);
+  return c;
+}
+
 FLASHMEM void GSBIOSMachine::setUthernet(Uthernet2 *card, uint8_t slot, void (*changed)(uint8_t slot))
 {
-  u2 = card;
-  u2Changed = changed;
-  u2Slot = 0;
-  setCardSlot(0, slot);
+  u2Card = addCard("Uthernet II", (Slot *)card, slot, changed);
+}
+
+FLASHMEM void GSBIOSMachine::setParallel(ParallelCard *card, uint8_t slot)
+{
+  parallel = card;
+  parCard = nCards;   // so setCardSlot() knows it's the printer card
+  parCard = addCard("Parallel printer", (Slot *)card, slot, NULL);
+}
+
+// Slots 1-4 (5-7 are the drives and the hard drive), one card a slot
+FLASHMEM bool GSBIOSMachine::cardSlotAllowed(uint8_t c, uint8_t slot)
+{
+  if (slot > 4)
+    return false;
+  for (uint8_t i = 0; slot && i < nCards; i++)
+    if (i != c && cards[i].slot == slot)
+      return false;
+  return true;
 }
 
 FLASHMEM void GSBIOSMachine::setCardSlot(uint8_t c, uint8_t slot)
 {
-  if (!u2 || !cardSlotAllowed(c, slot) || slot == u2Slot)
+  if (c >= nCards || !cardSlotAllowed(c, slot) || slot == cards[c].slot)
     return;
-  if (u2Slot)
-    mmu->insertCard(u2Slot, NULL);
-  u2Slot = slot;
-  if (slot)
-    mmu->insertCard(slot, u2);
-  if (u2Changed)
-    u2Changed(slot);
+  if (cards[c].slot)
+    mmu->insertCard(cards[c].slot, NULL);
+  cards[c].slot = slot;
+  if (slot) {
+    if ((int)c == parCard)
+      parallel->setSlot(slot);   // its ROM needs to know, before it's loaded
+    mmu->insertCard(slot, cards[c].card);
+  }
+  if (cards[c].changed)
+    cards[c].changed(slot);
 }
 
 FLASHMEM const char *GSBIOSMachine::cardHelp(uint8_t line)
 {
+  // A card's ROM shows only with its slot set to "Your Card"; its I/O
+  // always does in slots 3 and 4 (enough for the Uthernet II)
   static const char * const help[] = {
-    "A digit is the slot; 0 removes it.",
-    "Slots 3 and 4 always reach the card.",
-    "Slots 1 and 2 need \"Your Card\" in",
-    "the Control Panel.",
+    "Type a slot, 1-4, or 0 to remove it.",
+    "In the Control Panel, set the slot to",
+    "\"Your Card\" (the Uthernet II works in",
+    "slot 3 or 4 without it).",
     NULL
   };
   return help[line < 4 ? line : 4];

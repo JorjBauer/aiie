@@ -50,6 +50,8 @@
 #include "hd32.h"
 #include "uthernet2.h"
 #include "uthernet2interface.h"
+#include "parallelcard.h"
+#include "teensy-printer.h"
 #include "teensy-testconsole.h"
 #include "teensy-hangwatch.h"
 #include "gsrom-rom.h"
@@ -396,8 +398,10 @@ FLASHMEM static void savePrefs()
   p.prefsSize = sizeof(gsprefs_t);
   p.version = GSPREFSVERSION;
   p.volume = g_volume;
-  if (biosMachine)
+  if (biosMachine) {
     p.slotUthernet = biosMachine->uthernetSlot();
+    p.slotParallel = biosMachine->parallelSlot();
+  }
   for (int i = 0; i < 2; i++) {
     copyPath(p.disk35[i], mmu->iwm.drive35[i].diskName());
     copyPath(p.disk525[i], mmu->iwm.drive525[i].diskName());
@@ -845,6 +849,9 @@ FLASHMEM const char *gsSetup()
   readNetworkSettings();
   uthernet = new Uthernet2(slotBus);
   biosMachine->setUthernet(uthernet, prefs.slotUthernet, uthernetSlotChanged);
+  if (!g_printer)
+    g_printer = new TeensyPrinter();
+  biosMachine->setParallel(new ParallelCard(), prefs.slotParallel);
   bios.setMachine(biosMachine);
   bios.setSwitcher(g_machineSwitcher);
 #ifdef AIIE_TEST_CONSOLE

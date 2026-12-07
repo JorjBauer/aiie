@@ -62,6 +62,7 @@
 // -k: scripts keystrokes, a list of "seconds,key" separated by
 // -semicolons (seconds are "real seconds since launch"). Key is one
 // -character, or text for f10, up, down, left, right, ret, esc, del, tab.
+// f9 saves the printer's roll to page-N.png files
 //
 // "png=file" saves the window to a PNG
 //
@@ -95,6 +96,8 @@
 #include "iigs/gsbiosmachine.h"
 #include "nix-prefs.h"
 #include "debug-socket.h"
+#include "sdl-printer.h"
+#include "parallelcard.h"
 #include "aiie-gs.h"
 #include "iigs/gsrom-rom.h"
 
@@ -335,6 +338,28 @@ static void handleKey(const SDL_KeyboardEvent &e)
 {
   uint16_t mod = SDL_GetModState();
 
+  // The printer window, as on the //e (sdl-keyboard.cpp): F9 saves
+  // the roll, and while the roll is full (the IIgs waits) or the
+  // window has the focus, S saves, C clears, and the arrows
+  // scroll. (Those keys don't reach the IIgs.)
+  SDLPrinter *pr = (SDLPrinter *)g_printer;
+  if (pr && e.type == SDL_KEYDOWN && e.keysym.sym == SDLK_F9) {
+    pr->savePng();
+    return;
+  }
+  if (pr && (pr->isHalted() || pr->isFocused())) {
+    if (e.type == SDL_KEYDOWN) {
+      switch (e.keysym.sym) {
+      case SDLK_s: pr->savePng(); break;
+      case SDLK_c: pr->clear(); break;
+      case SDLK_UP: pr->scrollByRows(-40); break;
+      case SDLK_DOWN: pr->scrollByRows(40); break;
+      default: break;
+      }
+    }
+    return;
+  }
+
   if (g_biosInterrupt) {
     // ADB codes for arrows, Delete, Return, Esc, usw. (physicalkeyboard.h)
     bool keypad;
@@ -574,8 +599,10 @@ static void gsShutdown()
   memset(&p, 0, sizeof(p));
   p.volume = g_volume;
   p.speed = (uint16_t)(g_speed / (1023000 / 2));
-  if (gsMachine)
+  if (gsMachine) {
     p.slotUthernet = gsMachine->uthernetSlot();
+    p.slotParallel = gsMachine->parallelSlot();
+  }
   if (gsDisplay) {
     int w, h;
     SDL_GetWindowSize(gsDisplay->getWindow(), &w, &h);
@@ -592,6 +619,30 @@ static void gsShutdown()
     fprintf(stderr, "couldn't save the IIgs's settings\n");
 
   saveMachineChoice(g_runMachine);
+}
+
+static bool printerEvent(const SDL_Event &e, SDLPrinter *printer)
+{
+  uint32_t id = printer->windowID();
+  if (!id)
+    return false;
+  switch (e.type) {
+  case SDL_MOUSEBUTTONDOWN:
+  case SDL_MOUSEBUTTONUP:
+    if (e.button.windowID != id)
+      return false;
+    if (e.type == SDL_MOUSEBUTTONDOWN)
+      printer->focusWindow();
+    return true;
+  case SDL_MOUSEMOTION:
+    return e.motion.windowID == id;
+  case SDL_MOUSEWHEEL:
+    if (e.wheel.windowID != id)
+      return false;
+    printer->scrollByRows(-e.wheel.y * 48);
+    return true;
+  }
+  return false;
 }
 
 int runIIgs(int argc, char *argv[], long debugPort, const char *title,
@@ -734,6 +785,10 @@ int runIIgs(int argc, char *argv[], long debugPort, const char *title,
   gsUthernet = new Uthernet2(&slotBus);
   biosMachine.setUthernet(gsUthernet, havePrefs ? prefs.slotUthernet : 0,
                           uthernetSlotChanged);
+  if (!g_printer)
+    g_printer = new SDLPrinter();
+  SDLPrinter *printer = (SDLPrinter *)g_printer;
+  biosMachine.setParallel(new ParallelCard(), havePrefs ? prefs.slotParallel : 0);
 
   // From here on a quit (even the debug socket's exit()) saves
   // everything
@@ -766,6 +821,8 @@ int runIIgs(int argc, char *argv[], long debugPort, const char *title,
       } else if (k == "f10") {
         if (!g_biosInterrupt)
           openBIOS();
+      } else if (k == "f9") {
+        printer->savePng();
       } else if (!k.compare(0, 4, "png=")) {
         if (!display->savePng(k.c_str() + 4))
           fprintf(stderr, "%s: couldn't save the screen\n", k.c_str() + 4);
@@ -792,6 +849,23 @@ int runIIgs(int argc, char *argv[], long debugPort, const char *title,
       if (!bios.loop())
         closeBIOS(start, frames);
       SDL_Delay(33);
+      continue;
+    }
+
+    if (printer->isHalted()) {
+      SDL_Event e;
+      while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_QUIT)
+          running = false;
+        else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP)
+          handleKey(e.key);
+        else
+          printerEvent(e, printer);
+      }
+      printer->update();
+      SDL_Delay(33);
+      start = SDL_GetPerformanceCounter();
+      frames = 0;
       continue;
     }
 
@@ -830,6 +904,7 @@ int runIIgs(int argc, char *argv[], long debugPort, const char *title,
       video->draw();
       display->cacheFrame(&video->frame[0][0], GS_FRAME_W, GS_FRAME_H);
       display->blit();
+      printer->update();
 
       SDL_Event e;
       while (SDL_PollEvent(&e)) {
@@ -837,6 +912,8 @@ int runIIgs(int argc, char *argv[], long debugPort, const char *title,
           running = false;
         else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP)
           handleKey(e.key);
+        else if (printerEvent(e, printer))
+          ;   // the printer window's
         // With a mouse script, the host's mouse would move the pointer
         // out from under it (the window gets motion even in the background)
         else if (e.type == SDL_MOUSEMOTION && mouseScript.empty())
