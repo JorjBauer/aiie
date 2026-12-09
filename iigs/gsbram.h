@@ -25,4 +25,31 @@ static const uint8_t gsDefaultBram[256] = {
   0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x36, 0x2d, 0x9c, 0x87
 };
 
+static inline void gsBramChecksum(uint8_t *b)
+{
+  uint16_t s = 0;
+  for (int i = 250; i >= 0; i--) {
+    s = (uint16_t)((s << 1) | (s >> 15));
+    s = (uint16_t)(s + b[i] + (b[i + 1] << 8));
+  }
+  uint16_t c = s ^ 0xAAAA;
+  b[252] = (uint8_t)s;
+  b[253] = (uint8_t)(s >> 8);
+  b[254] = (uint8_t)c;
+  b[255] = (uint8_t)(c >> 8);
+}
+
+#define GSBRAM_SLOT(n) (0x20 + (n))
+#define GSBRAM_SLOT1_COPY 0x58
+#define GSBRAM_BUILTIN 0
+#define GSBRAM_YOURCARD 1
+
+static inline void gsBramSetSlot(uint8_t *b, uint8_t slot, uint8_t v)
+{
+  b[GSBRAM_SLOT(slot)] = v;
+  if (slot == 1)
+    b[GSBRAM_SLOT1_COPY] = v;
+  gsBramChecksum(b);
+}
+
 #endif

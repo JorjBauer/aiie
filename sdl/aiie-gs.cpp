@@ -353,8 +353,8 @@ static void handleKey(const SDL_KeyboardEvent &e)
       switch (e.keysym.sym) {
       case SDLK_s: pr->savePng(); break;
       case SDLK_c: pr->clear(); break;
-      case SDLK_UP: pr->scrollByRows(-40); break;
-      case SDLK_DOWN: pr->scrollByRows(40); break;
+      case SDLK_UP: pr->scrollByRows(-80); break;
+      case SDLK_DOWN: pr->scrollByRows(80); break;
       default: break;
       }
     }
@@ -640,7 +640,7 @@ static bool printerEvent(const SDL_Event &e, SDLPrinter *printer)
   case SDL_MOUSEWHEEL:
     if (e.wheel.windowID != id)
       return false;
-    printer->scrollByRows(-e.wheel.y * 48);
+    printer->scrollByRows(-e.wheel.y * 96);
     return true;
   }
   return false;

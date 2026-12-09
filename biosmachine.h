@@ -74,6 +74,13 @@ class BIOSMachine {
   virtual bool cardSlotAllowed(uint8_t c, uint8_t slot) { return false; }
   virtual void setCardSlot(uint8_t c, uint8_t slot) {}
   virtual const char *cardHelp(uint8_t line) { return NULL; }
+  virtual bool hasSlotSettings() { return false; }
+  virtual uint8_t slotSetting(uint8_t slot) { return 0; }
+  virtual uint8_t slotChoiceCount(uint8_t slot) { return 0; }
+  virtual int slotChoice(uint8_t slot) { return -1; }
+  virtual void setSlotChoice(uint8_t slot, uint8_t choice) {}
+  virtual const char *slotLabel(uint8_t slot) { return ""; }
+
   // Which of those cards is the Uthernet II, for the Network screen
   // (BIOS_NETWORK), or -1 if the machine doesn't list it there (the //e
   // keeps it in g_slotUthernet)

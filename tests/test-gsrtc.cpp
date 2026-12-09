@@ -199,6 +199,18 @@ static void testBram()
   check("battery RAM: nothing else changed", changed == 0);
 }
 
+static void testSlotSetting()
+{
+  uint8_t b[256];
+  memcpy(b, gsDefaultBram, 256);
+  gsBramChecksum(b);
+  check("battery RAM: the checksum of the defaults is the ROM's", !memcmp(b, gsDefaultBram, 256));
+  gsBramSetSlot(b, 1, GSBRAM_YOURCARD);
+  check("battery RAM: slot 1 is set at $21 and $58", b[0x21] == 1 && b[0x58] == 1);
+  uint16_t s = b[252] | (b[253] << 8), c = b[254] | (b[255] << 8);
+  check("battery RAM: and its checksum changes, with its complement", s != 0x2D36 && (s ^ 0xAAAA) == c);
+}
+
 static void testWriteProtect()
 {
   mmu.rtc.testNow = 3000000000LL;
@@ -310,6 +322,7 @@ int main()
   testPowerOn();
   testSeconds();
   testBram();
+  testSlotSetting();
   testWriteProtect();
   testControl();
   testReset();

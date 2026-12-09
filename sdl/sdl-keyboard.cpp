@@ -76,8 +76,8 @@ void SDLKeyboard::handleKeypress(SDL_KeyboardEvent *key)
           printf("Printer paper: %s\n", pr->greenbarEnabled() ? "greenbar" : "plain");
           writePrefs();
           break;
-        case SDLK_UP:       pr->scrollByRows(-40);            break;
-        case SDLK_DOWN:     pr->scrollByRows(40);             break;
+        case SDLK_UP:       pr->scrollByRows(-80);            break;
+        case SDLK_DOWN:     pr->scrollByRows(80);             break;
         case SDLK_PAGEUP:   pr->scrollByRows(-(HEIGHT - 80)); break;
         case SDLK_PAGEDOWN: pr->scrollByRows(HEIGHT - 80);    break;
         case SDLK_HOME:     pr->scrollByRows(-1000000);       break;
@@ -286,7 +286,7 @@ void SDLKeyboard::maintainKeyboard()
       // wheel.y > 0 is "away/up", which should reveal earlier pages.
       if (g_printer &&
           event.wheel.windowID == ((SDLPrinter *)g_printer)->windowID()) {
-        ((SDLPrinter *)g_printer)->scrollByRows(-event.wheel.y * 48);
+        ((SDLPrinter *)g_printer)->scrollByRows(-event.wheel.y * 96);
       }
       break;
 

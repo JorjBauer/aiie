@@ -49,6 +49,13 @@ class GSBIOSMachine : public BIOSMachine {
   virtual bool cardSlotAllowed(uint8_t c, uint8_t slot);
   virtual void setCardSlot(uint8_t c, uint8_t slot);
   virtual const char *cardHelp(uint8_t line);
+
+  virtual bool hasSlotSettings() { return true; }
+  virtual uint8_t slotSetting(uint8_t slot);
+  virtual uint8_t slotChoiceCount(uint8_t slot);
+  virtual int slotChoice(uint8_t slot);
+  virtual void setSlotChoice(uint8_t slot, uint8_t choice);
+  virtual const char *slotLabel(uint8_t slot);
   virtual int networkCard() { return u2Card; }
 
   // The front end's own saving (its disks, settings, and battery RAM
@@ -68,6 +75,9 @@ class GSBIOSMachine : public BIOSMachine {
   int u2Card, parCard;   // their places in cards[], or -1
   ParallelCard *parallel;
   int addCard(const char *name, Slot *card, uint8_t slot, void (*changed)(uint8_t slot));
+  int cardIn(uint8_t slot);
+  void setSetting(uint8_t slot, uint8_t v);
+  uint8_t choiceKind(uint8_t slot, uint8_t choice);
   void (*saver)();
   enum { K_35, K_525, K_HD };
   struct Drive {

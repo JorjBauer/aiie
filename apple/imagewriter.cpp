@@ -11,9 +11,9 @@
 #define FLASHMEM
 #endif
 
-// For now we print with the FX-80's draft font (fx80-font.h): 9 rows
-// of 12 half-dot columns a character, with a proportional width first
-extern const uint8_t Fx80Font[4864];
+#include "iw-font.h"
+#include "iw-corr-font.h"
+#include "iw-nlq-font.h"
 
 // Characters per inch (the proportional pitches are spaced like pica
 // and elite), and graphics dots per inch, for each pitch (Table 8-2)
@@ -35,11 +35,12 @@ FLASHMEM ImageWriter::~ImageWriter()
 FLASHMEM void ImageWriter::Reset()
 {
   pagePos144 = 0;
-  halfDot = 0;
   softReset();
   autoLFAfterCR = false;
   lfWhenFull = false;
   include8thBit = false;
+  language = 0;   // Default: American
+  eraseCustom(8);   // custom characters are lost at power off
   pageLength144 = 11 * 144;
   pitch = P_Pica;
   idString = NULL;
@@ -58,14 +59,21 @@ FLASHMEM void ImageWriter::softReset()
   tabClearing = false;
 
   pitch = P_Pica;
+  quality = Q_Draft;   // FIXME: and the Print Quality button's setting
   carriageDot = 0;
-  graphicsFrac = 0;
+  carriageFrac = 0;
   leftMarginDot = 0;
   lineSpacing144 = 24;   // 6 lines to the inch
   boldMode = false;
   underlineMode = false;
   doubleWidth = false;
   scriptMode = 0;
+  halfHeight = false;
+  mouseTextLow = false;
+  inkMask = PhysicalPrinter::INK_BLACK;
+  reverseFeed = false;
+  customMode = 0;   // the custom characters stay loaded
+  customState = 0;
   propExtraDots = 0;
   crBeforeLF = true;
   numTabStops = 0;
@@ -100,8 +108,10 @@ FLASHMEM void ImageWriter::input(uint8_t c)
   }
 
   if (escapeModeActive) {
-    // ESC D and ESC Z's switch bytes are raw bit patterns
-    handleActiveEscapeMode((escapeModeActive == 'D' || escapeModeActive == 'Z') ? c : c7);
+    // ESC D and ESC Z's switch bytes are raw bit patterns, and so are
+    // the custom characters ESC I loads
+    handleActiveEscapeMode((escapeModeActive == 'D' || escapeModeActive == 'Z' ||
+                            escapeModeActive == 'I') ? c : c7);
     return;
   }
 
@@ -113,8 +123,9 @@ FLASHMEM void ImageWriter::input(uint8_t c)
     escapeMode = true;
     return;
   case 8: {   // backspace one character
-    uint8_t w = characterWidthOfSelectedFont(' ');
+    uint16_t w = (uint16_t)(cellWidth() + 0.5f);
     carriageDot = (carriageDot >= leftMarginDot + w) ? carriageDot - w : leftMarginDot;
+    carriageFrac = 0;
     return;
   }
   case 9: {   // the next tab stop
@@ -129,7 +140,7 @@ FLASHMEM void ImageWriter::input(uint8_t c)
   case 10:
     if (crBeforeLF) {
       carriageDot = leftMarginDot;
-      graphicsFrac = 0;
+      carriageFrac = 0;
     }
     lineFeed();
     return;
@@ -159,9 +170,104 @@ FLASHMEM void ImageWriter::input(uint8_t c)
     return;
   }
   if (c < 32 || c == 127)
-    return;   /* the rest of the control characters do nothing
+    return;   // the rest of the control characters do nothing
 
-  addCharacter(c & 0x7F);
+  printByte(c);
+}
+
+FLASHMEM void ImageWriter::printByte(uint8_t c)
+{
+  Glyph g;
+  if (customMode && customGlyph(c, &g)) {
+    printGlyph(g);
+    return;
+  }
+  addCharacter(printable(c));
+}
+
+// $20 to $7E; $C0 to $DF for MouseText
+FLASHMEM uint8_t ImageWriter::printable(uint8_t c)
+{
+  uint8_t lo = c & 0x7F;
+  if (lo >= 0x40 && lo <= 0x5F && ((c & 0x80) || mouseTextLow))
+    return 0xC0 | (lo & 0x1F);
+  return lo;
+}
+
+// font table lookup. ASCII from 0, then MouseText, then the languages' 
+// ten replacements (Tables C-3, C-6, and C-8)
+FLASHMEM uint16_t ImageWriter::glyphIndex(uint8_t c, uint16_t mouseText, uint16_t lang)
+{
+  if (c >= 0xC0)
+    return mouseText + (c & 0x1F);
+  if (language) {
+    static const char special[] = "#@[\\]`{|}~";
+    for (uint8_t i = 0; i < 10; i++)
+      if (special[i] == c)
+        return lang + (language - 1) * 10 + i;
+  }
+  return c - 0x20;
+}
+
+// What font does a character print in? The Draft font doesn't do bold, 
+// double width, half height, superscripts and subscripts, or
+// proportional pitch; NLQ doesn't do half height, the scripts, or
+// custom characters. The printer uses the correspondence font for those
+// (Table 4-1 and the sections after it). From ESC ' or ESC * to ESC $,
+// even a key with no custom character prints in correspondence (chapter 7).
+FLASHMEM uint8_t ImageWriter::font()
+{
+  if (halfHeight || scriptMode || customMode)
+    return Q_Correspondence;
+  if (quality == Q_Draft && (boldMode || doubleWidth ||
+                             pitch == P_PropPica || pitch == P_PropElite))
+    return Q_Correspondence;
+  return quality;
+}
+
+FLASHMEM void ImageWriter::selectGlyph(uint8_t c, Glyph *g)
+{
+  float scale = doubleWidth ? 2.0f : 1.0f;
+  bool prop = (pitch == P_PropPica || pitch == P_PropElite);
+  bool nlq;
+  g->font = font();
+  nlq = (g->font == Q_NLQ);
+  g->rows = nlq ? 18 : 9;
+  if (g->font == Q_Draft) {
+    // 12 half-dot columns (the 12th is always empty), 120 per inch at pica
+    g->bits = &IwDraftFont[glyphIndex(c, IW_DRAFT_MOUSETEXT, IW_DRAFT_LANG) * IW_GLYPH_BYTES];
+    g->rowBytes = 2;
+    g->columns = 11;
+    g->columnWidth = 10.0f / pitchCpi[pitch];
+    g->advance = 120.0f / pitchCpi[pitch];
+  } else if (prop && c < 0xC0) {
+    // Columns are 144 or 160 per inch and NLQ is the same
+    uint16_t i = glyphIndex(c, 0, IW_PROP_LANG);
+    g->bits = nlq ? &IwNlqPropFont[i * IW_NLQ_PROP_GLYPH_BYTES] : &IwPropFont[i * IW_PROP_GLYPH_BYTES];
+    g->rowBytes = 3;
+    g->columns = IwPropWidth[i];
+    g->columnWidth = columnWidthOfSelectedPitch();
+    g->advance = (g->columns + propExtraDots) * g->columnWidth;
+  } else {
+    // 8 columns at the pitch's DPI, or NLQ's 16. There's no proportional 
+    // MouseText, so I'm guessing it prints fixed width? at pica for
+    // ESC p and elite for ESC P
+    Pitch p = prop ? (pitch == P_PropPica ? P_Pica : P_Elite) : pitch;
+    if (nlq) {
+      g->bits = &IwNlqFont[glyphIndex(c, IW_NLQ_MOUSETEXT, IW_NLQ_LANG) * IW_NLQ_GLYPH_BYTES];
+      g->rowBytes = 2;
+      g->columns = 16;
+      g->columnWidth = 60.0f / pitchDpi[p];
+    } else {
+      g->bits = &IwCorrFont[glyphIndex(c, IW_CORR_MOUSETEXT, IW_CORR_LANG) * IW_CORR_GLYPH_BYTES];
+      g->rowBytes = 1;
+      g->columns = 8;
+      g->columnWidth = 120.0f / pitchDpi[p];
+    }
+    g->advance = 120.0f / pitchCpi[p];
+  }
+  g->columnWidth *= scale;
+  g->advance *= scale;
 }
 
 // The command after ESC
@@ -186,23 +292,41 @@ FLASHMEM void ImageWriter::handleEscape(uint8_t c)
   case 'x': scriptMode = 1; return;
   case 'y': scriptMode = 2; return;
   case 'z': scriptMode = 0; return;
-  case 'w': case 'W':   // FIXME: half-height text prints at full height
-    return;
+  case 'w': halfHeight = true; return;
+  case 'W': halfHeight = false; return;
 
   // Line spacing (Table A-15)
   case 'A': lineSpacing144 = 24; return;
   case 'B': lineSpacing144 = 18; return;
   case 'v': pagePos144 = 0; return;   // here is the top of form
-  case 'f': case 'r':   // FIXME: reverse line feeds go forward (a roll can't back up)
+  case 'f':   // line feeds go forward (the default)
+    reverseFeed = false;
+    return;
+  case 'r':   // reverse line feed
+    reverseFeed = true;
     return;
 
   // Things we don't model, but whose commands are this one byte
   case '<': case '>':   // bidirectional or not
   case 'O': case 'o':   // the paper-out sensor
-  case 'm': case 'M':   // print quality (the same as ESC a)
-  case '&': case '$':   // MouseText, or back to the normal font
-  case '\'': case '*':  // FIXME: the custom character font
-  case '-': case '+':   // custom characters' widths
+    return;
+
+  // Custom characters (chapter 7): ESC - and ESC + clear them and set
+  // the widest a character can be; ESC ' and ESC * print them, and ESC $
+  // resets to the standard characters
+  case '-':
+    eraseCustom(8);
+    return;
+  case '+':
+    eraseCustom(16);
+    return;
+  case '\'':
+    customMode = 1;
+    mouseTextLow = false;
+    return;
+  case '*':
+    customMode = 2;
+    mouseTextLow = false;
     return;
 
   case '0':   // clear all the tab stops
@@ -216,11 +340,27 @@ FLASHMEM void ImageWriter::handleEscape(uint8_t c)
     return;
   }
 
+  case 'm':   // the same as ESC a 0 and ESC a 2 (Table 4-1)
+    quality = Q_Correspondence;
+    return;
+  case 'M':
+    quality = Q_NLQ;
+    return;
+
+  case '&':   // MouseText at $40 to $5F
+    mouseTextLow = true;
+    customMode = 0;
+    return;
+  case '$':   // back to ASCII
+    mouseTextLow = false;
+    customMode = 0;
+    return;
+
   case 'c':
     softReset();
     return;
-  case '?':   // send the ID: an ImageWriter with a 10" carriage
-    idString = "IW10";
+  case '?':               // send the ID: an ImageWriter with a 10" carriage
+    idString = "IW10C";   // and a color ribbon (chapter 6)
     return;
 
   // The commands with parameters: how many ASCII digits follow (or other
@@ -240,7 +380,8 @@ FLASHMEM void ImageWriter::handleEscape(uint8_t c)
     tabClearing = (c == ')');
     digitsLeft = 0;
     break;
-  case 'I':   // FIXME: custom characters aren't kept; skipped to the CTRL-D
+  case 'I':   // load custom characters, up to a CTRL-D
+    customState = 0;
     break;
   default:
     return;
@@ -265,7 +406,7 @@ FLASHMEM void ImageWriter::handleActiveEscapeMode(uint8_t c)
         lineSpacing144 = number;
       break;
     case 'L':
-      leftMarginDot = (uint16_t)(number * characterWidthOfSelectedFont(' '));
+      leftMarginDot = (uint16_t)(number * cellWidth() + 0.5f);
       if (leftMarginDot >= IW_MAXWIDTH)
         leftMarginDot = IW_MAXWIDTH - 1;
       if (carriageDot < leftMarginDot)
@@ -282,7 +423,7 @@ FLASHMEM void ImageWriter::handleActiveEscapeMode(uint8_t c)
       break;
     case 'u':
       if (numTabStops < 32)
-        tabStops[numTabStops++] = (uint16_t)(number * characterWidthOfSelectedFont(' '));
+        tabStops[numTabStops++] = (uint16_t)(number * cellWidth() + 0.5f);
       break;
     case 'G': case 'S':
       dataLeft = number;
@@ -308,8 +449,21 @@ FLASHMEM void ImageWriter::handleActiveEscapeMode(uint8_t c)
       for (uint8_t i = 0; i < c - '0'; i++)
         lineFeed();
     break;
-  case 'K':   // FIXME: color; everything prints black
-  case 'a':   // FIXME: print quality; everything prints in draft
+  case 'K': {   // the ribbon color (Table 8-6): orange, green, and
+                // purple are two colors printed on top of each other
+    static const uint8_t inks[7] = {
+      PhysicalPrinter::INK_BLACK, PhysicalPrinter::INK_YELLOW,
+      PhysicalPrinter::INK_MAGENTA, PhysicalPrinter::INK_CYAN,
+      PhysicalPrinter::INK_YELLOW | PhysicalPrinter::INK_MAGENTA,
+      PhysicalPrinter::INK_YELLOW | PhysicalPrinter::INK_CYAN,
+      PhysicalPrinter::INK_MAGENTA | PhysicalPrinter::INK_CYAN };
+    if (c >= '0' && c <= '6')
+      inkMask = inks[c - '0'];
+    break;
+  }
+  case 'a':   // 0 correspondence, 1 draft, 2 NLQ
+    if (c >= '0' && c <= '2')
+      quality = c - '0';
     break;
   case 'l':
     crBeforeLF = (c == '0');
@@ -331,7 +485,7 @@ FLASHMEM void ImageWriter::handleActiveEscapeMode(uint8_t c)
       return;
     }
     if (c == ',' || c == '.') {
-      uint16_t at = (uint16_t)(number * characterWidthOfSelectedFont(' '));
+      uint16_t at = (uint16_t)(number * cellWidth() + 0.5f);
       if (!tabClearing && numTabStops < 32) {
         tabStops[numTabStops++] = at;
       } else if (tabClearing) {
@@ -355,7 +509,8 @@ FLASHMEM void ImageWriter::handleActiveEscapeMode(uint8_t c)
     }
     break;
   case 'I':
-    if (c != 4)   // CTRL-D ends the definitions
+    customByte(c);
+    if (escapeModeActive)
       return;
     break;
   }
@@ -373,7 +528,7 @@ FLASHMEM void ImageWriter::dataByte(uint8_t c)
     break;
   case 'R':   // nnn copies of this character
     for (uint16_t i = 0; i < number; i++)
-      addCharacter(c & 0x7F);
+      printByte(include8thBit ? c : (c & 0x7F));
     dataLeft = 0;
     break;
   default:
@@ -400,14 +555,19 @@ FLASHMEM void ImageWriter::setSwitches(uint8_t a, uint8_t b, bool closed)
   if (a & 0x80) autoLFAfterCR = closed;   // A-8: closed adds a line feed
   if (a & 0x20) lfWhenFull = closed;      // A-6: closed adds a line feed
   if (b & 0x20) include8thBit = !closed;  // B-6: closed is 7 bits
-  // FIXME: the languages (A-1 to A-3), slashed zeros (B-1), perforation
-  // skip (B-3), and "only CR prints" (A-7)
+  // A-1 to A-3: the language (Table 4-3), closed switches are 1s
+  if (closed)
+    language |= a & 7;
+  else
+    language &= ~a & 7;
+  // FIXME: slashed zeros (B-1), perforation skip (B-3), and "only CR
+  // prints" (A-7)
 }
 
 FLASHMEM void ImageWriter::carriageReturn()
 {
   carriageDot = leftMarginDot;
-  graphicsFrac = 0;
+  carriageFrac = 0;
   if (autoLFAfterCR)
     lineFeed();
 }
@@ -416,7 +576,14 @@ FLASHMEM void ImageWriter::lineFeed()
 {
   emitLine();
   clearLine();
-  feed(lineSpacing144);
+  if (!reverseFeed) {
+    feed(lineSpacing144);
+    return;
+  }
+  // ESC r: reverse linefeed (Table 5-11)
+  if (g_printer)
+    g_printer->moveUp144(lineSpacing144);
+  pagePos144 = (uint16_t)((pagePos144 + pageLength144 - lineSpacing144 % pageLength144) % pageLength144);
 }
 
 FLASHMEM void ImageWriter::formFeed()
@@ -429,14 +596,8 @@ FLASHMEM void ImageWriter::formFeed()
 
 FLASHMEM void ImageWriter::feed(uint16_t n144)
 {
-  uint16_t halves = n144 + halfDot;
-  halfDot = halves & 1;
-  for (uint16_t dots = halves / 2; dots;) {
-    uint8_t step = dots > 255 ? 255 : (uint8_t)dots;
-    if (g_printer)
-      g_printer->moveDownPixels(step);
-    dots -= step;
-  }
+  if (g_printer)
+    g_printer->moveDown144(n144);
   pagePos144 = (uint16_t)((pagePos144 + n144) % pageLength144);
 }
 
@@ -447,44 +608,52 @@ FLASHMEM void ImageWriter::clearLine()
 
 FLASHMEM void ImageWriter::emitLine()
 {
-  if (g_printer)
-    g_printer->addLine(rowOfBits);
+  if (!g_printer)
+    return;
+  if (g_printer->printsColor()) {
+    for (uint8_t i = 0; i < 4; i++) {
+      bool any = false;
+      for (uint16_t j = 0; j < sizeof(rowOfBits[i]) && !any; j++)
+        any = rowOfBits[i][j];
+      if (any || i == 0)
+        g_printer->addLine144Ink(rowOfBits[i], 1 << i);
+    }
+    return;
+  }
+  for (uint8_t i = 1; i < 4; i++)
+    for (uint16_t j = 0; j < sizeof(rowOfBits[i]); j++)
+      rowOfBits[0][j] |= rowOfBits[i][j];
+  g_printer->addLine144(rowOfBits[0]);
 }
 
-// One dot: 'width' of our columns starting at x, on row 'row'
+// One dot: 'width' of our columns starting at x, on row 'row' (in
+// 1/144")
 FLASHMEM void ImageWriter::plotDot(uint16_t x, uint8_t row, uint8_t width)
 {
+  if (row >= 18)
+    return;
   for (uint8_t d = 0; d < width; d++) {
     uint16_t px = x + d;
     if (px >= IW_MAXWIDTH)
       return;
-    rowOfBits[px / 8 + (IW_MAXWIDTH/8) * row] |= (1 << (7 - (px % 8)));
+    for (uint8_t i = 0; i < 4; i++)
+      if (inkMask & (1 << i))
+        rowOfBits[i][px / 8 + (IW_MAXWIDTH/8) * row] |= (1 << (7 - (px % 8)));
   }
 }
 
-// How wide one of the font's half-dot columns is, in our dots
-FLASHMEM float ImageWriter::pixelWidthOfSelectedFont()
+// A wire is 1/72" tall, so it covers two of our 1/144" rows
+FLASHMEM void ImageWriter::plotWire(uint16_t x, uint8_t wire, uint8_t width)
 {
-  // The font is 12 columns a character, drawn for 10 cpi at 120 per inch
-  return 10.0f / pitchCpi[pitch];
+  plotDot(x, wire * 2, width);
+  plotDot(x, wire * 2 + 1, width);
 }
 
-FLASHMEM uint8_t ImageWriter::characterWidthOfSelectedFont(uint8_t c)
+// A column of the pitch (ESC L margins, tab stops, and backspace), in
+// our dots. The proportional pitches use pica's and elite's columns.
+FLASHMEM float ImageWriter::cellWidth()
 {
-  float w;
-  if (pitch == P_PropPica || pitch == P_PropElite) {
-    w = Fx80Font[c * 19];   // the FX-80's proportional width, at pica
-    if (w == 0)
-      w = 12;
-    if (pitch == P_PropElite)
-      w = w * 10.0f / 12.0f;
-    w += propExtraDots * columnWidthOfSelectedPitch();
-  } else {
-    w = 120.0f / pitchCpi[pitch];
-  }
-  if (doubleWidth)
-    w *= 2;
-  return (uint8_t)(w + 0.5f);
+  return 120.0f / pitchCpi[pitch] * (doubleWidth ? 2.0f : 1.0f);
 }
 
 FLASHMEM float ImageWriter::columnWidthOfSelectedPitch()
@@ -492,48 +661,88 @@ FLASHMEM float ImageWriter::columnWidthOfSelectedPitch()
   return 120.0f / pitchDpi[pitch];
 }
 
+// Move the carriage right, keeping the fraction of a dot, so a line of
+// 72 dpi graphics columns or proportional characters comes out the
+// right length
+FLASHMEM void ImageWriter::moveCarriage(float dots)
+{
+  carriageFrac += dots;
+  uint16_t step = (uint16_t)carriageFrac;
+  carriageFrac -= step;
+  carriageDot = (carriageDot + step > IW_MAXWIDTH) ? IW_MAXWIDTH : carriageDot + step;
+}
+
 FLASHMEM void ImageWriter::addCharacter(uint8_t c)
 {
-  uint8_t charWidth = characterWidthOfSelectedFont(c);
+  // With the high bit set, $80 to $9F and $FF come here as control
+  // codes (and ESC R might repeat).
+  if (c < 0x20 || c == 0x7F)
+    return;
 
+  Glyph g;
+  selectGlyph(c, &g);
+  printGlyph(g);
+}
+
+FLASHMEM void ImageWriter::printGlyph(const Glyph &g)
+{
   // A full line: the printer returns to the left margin, and with
   // switch A-6 closed, feeds a line
-  if (carriageDot + charWidth > IW_MAXWIDTH) {
+  if (carriageDot + carriageFrac + g.advance > IW_MAXWIDTH + 0.01f) {
     if (lfWhenFull)
       lineFeed();
     carriageDot = leftMarginDot;
+    carriageFrac = 0;
   }
 
-  const uint8_t *glyph = &Fx80Font[c * 19 + 1];
-  float pw = pixelWidthOfSelectedFont() * (doubleWidth ? 2.0f : 1.0f);
-  uint8_t dotW = (uint8_t)(pw * 2.0f + 0.5f);
-  if (dotW < 1)
-    dotW = 1;
+  // A pin makes the same size dot at every pitch. About 1/72", or 2
+  // of our dots. At the narrow pitches the dots overlap.  In double
+  // width each dot prints twice, a column apart.
+  uint8_t dotW;
+  if (g.font == Q_Draft)
+    dotW = (g.columnWidth * 2.0f > 2.0f) ? (uint8_t)(g.columnWidth * 2.0f + 0.99f) : 2;
+  else
+    dotW = doubleWidth ? (uint8_t)(g.columnWidth / 2.0f + 0.99f) + 2 : 2;
 
-  for (uint8_t fontRow = 0; fontRow < 9; fontRow++) {
-    uint8_t outRow = fontRow;
-    if (scriptMode) {   // half size: every other row, high or low
-      if (fontRow & 1)
+  // Half height, superscripts, and subscripts print the font's 9 rows
+  // 1/144" apart, in two passes. Superscripts use wires 1 to 5 and
+  // subscripts 5 to 9. The manual says half height uses wires 4 to 7: we
+  // put the 7 rows above the descenders there, so the last descender row
+  // lands on wire 8. A wire's dot is 1/72" tall, so on paper the rows
+  // overlap; we print each one 1/144" tall so the letters stay legible.
+  // (NLQ's 18 rows are already 1/144" apart and print the same way.)
+  bool fine = scriptMode || halfHeight || g.rows == 18;
+  uint8_t top144 = (g.rows == 18 || scriptMode == 1) ? 0 : (scriptMode == 2) ? 8 : 6;
+
+  float x0 = carriageDot + carriageFrac;
+  for (uint8_t fontRow = 0; fontRow < g.rows; fontRow++) {
+    const uint8_t *r = &g.bits[fontRow * g.rowBytes];
+    uint32_t rowData = r[0] << 16;
+    if (g.rowBytes > 1) rowData |= r[1] << 8;
+    if (g.rowBytes > 2) rowData |= r[2];
+    for (uint8_t col = 0; col < g.columns; col++) {
+      if (!(rowData & (0x800000UL >> col)))
         continue;
-      outRow = (scriptMode == 1 ? 0 : 4) + fontRow / 2;
-    }
-    uint16_t rowData = (glyph[2 * fontRow] << 1) | (glyph[2 * fontRow + 1] >> 7);
-    for (uint8_t xoff = 0; xoff <= 8; xoff++) {
-      if (!(rowData & (1 << (8 - xoff))))
-        continue;
-      uint16_t dotX = carriageDot + (uint16_t)(pw * (xoff + 1));
-      plotDot(dotX, outRow, dotW);
-      if (boldMode)   // printed again a little to the right
-        plotDot(dotX + 1, outRow, dotW);
+      uint16_t dotX = (uint16_t)(x0 + g.columnWidth * col + 0.5f);
+      for (uint8_t b = 0; b <= (boldMode ? 1 : 0); b++) {   // bold prints it again a little to the right
+        if (fine)
+          plotDot(dotX + b, top144 + fontRow, dotW);
+        else
+          plotWire(dotX + b, fontRow, dotW);
+      }
     }
   }
 
-  // The ImageWriter underlines with the bottom wire
-  if (underlineMode)
-    for (uint16_t d = 0; d < charWidth; d++)
-      plotDot(carriageDot + d, 8, 1);
+  // The ImageWriter underlines with the bottom wire (wire 7 for half
+  // height, unless it's a superscript or subscript)
+  if (underlineMode) {
+    uint8_t row = (halfHeight && !scriptMode) ? 6 : 8;
+    uint16_t end = (uint16_t)(x0 + g.advance + 0.5f);
+    for (uint16_t d = carriageDot; d < end; d++)
+      plotWire(d, row, 1);
+  }
 
-  carriageDot += charWidth;
+  moveCarriage(g.advance);
 }
 
 // One column of graphics: bit 0 is the top wire and bit 7 the bottom
@@ -550,15 +759,118 @@ FLASHMEM void ImageWriter::graphicsColumn(uint8_t bits)
       w = 1;
     for (uint8_t row = 0; row < 8; row++) {
       if (bits & (1 << row)) {
-        plotDot(carriageDot, row, w);
+        plotWire(carriageDot, row, w);
         if (boldMode)
-          plotDot(carriageDot + 1, row, w);
+          plotWire(carriageDot + 1, row, w);
       }
     }
-    // Keep the fraction, so a line of 72 dpi columns comes out 8" long
-    graphicsFrac += cw;
-    uint16_t step = (uint16_t)graphicsFrac;
-    graphicsFrac -= step;
-    carriageDot += step;
+    moveCarriage(cw);
   }
+}
+
+// ESC - or ESC +: erase the custom characters, and set the max width
+// (8 or 16 columns)
+FLASHMEM void ImageWriter::eraseCustom(uint8_t maxWidth)
+{
+  customMax = maxWidth;
+  memset(customWidth, 0, sizeof(customWidth));
+}
+
+// The slot for a custom character's key, or -1: $20 to $7E, and $A0 to
+// $EF. The characters are 8 columns at most.
+FLASHMEM int16_t ImageWriter::customSlot(uint8_t key)
+{
+  if (key >= 0x20 && key <= 0x7E)
+    return key - 0x20;
+  if (customMax == 8 && key >= 0xA0 && key <= 0xEF)
+    return 95 + (key - 0xA0);
+  return -1;
+}
+
+// ESC I: a key with width code (A to P for wires 1 to 8, a to p for
+// wires 2 to 9), and a byte for each column with bit 0 at the top
+// (Tables 7-1 and 7-2) for each character, then a CTRL-D. Applesoft
+// sets the high bits which we ignore in the CTRL-D and the width
+// code.
+FLASHMEM void ImageWriter::customByte(uint8_t c)
+{
+  switch (customState) {
+  case 0:
+    if ((c & 0x7F) == 4) {
+      finishEscape();
+      return;
+    }
+    customLoadSlot = customSlot(c);
+    customState = 1;
+    return;
+  case 1: {
+    uint8_t w = c & 0x7F;
+    bool bottom = (w >= 'a');
+    w = (w & 0x1F);   // 'A' and 'a' are 1
+    if (w < 1 || w > 16) {
+      // not a width code: must be out of sync somewhere
+      finishEscape();
+      return;
+    }
+    if (w > customMax)
+      customLoadSlot = -1;   // too wide for ESC -
+    customLoadWidth = w | (bottom ? 0x80 : 0);
+    customLoadCol = 0;
+    if (customLoadSlot >= 0)
+      customWidth[customLoadSlot] = 0;
+    customState = 2;
+    return;
+  }
+  case 2: {
+    uint8_t w = customLoadWidth & 0x1F;
+    if (customLoadSlot >= 0)
+      customCols[customLoadSlot * customMax + customLoadCol] = c;
+    if (++customLoadCol < w)
+      return;
+    if (customLoadSlot >= 0)
+      customWidth[customLoadSlot] = customLoadWidth;
+    customState = 0;
+    return;
+  }
+  }
+}
+
+// The custom character for c after ESC ' (c itself, which is $A0 to
+// $EF) or ESC * ($20 to $6F fetch the high keys). A key with no
+// character loaded isn't described in the manual, so this is a guess
+// (printing the standard one here). Custom characters are always
+// correspondence, with the pitch's columns, and their own width.
+FLASHMEM bool ImageWriter::customGlyph(uint8_t c, Glyph *g)
+{
+  int16_t slot;
+  if (customMode == 2)
+    slot = (c >= 0x20 && c <= 0x6F) ? customSlot(c + 0x80) : -1;
+  else
+    slot = customSlot(c);
+  if (slot < 0 || !customWidth[slot])
+    return false;
+
+  uint8_t w = customWidth[slot] & 0x1F;
+  uint8_t top = (customWidth[slot] & 0x80) ? 1 : 0;
+  memset(customRows, 0, sizeof(customRows));
+  for (uint8_t col = 0; col < w; col++) {
+    uint8_t bits = customCols[slot * customMax + col];
+    uint32_t mask = 0x800000UL >> col;
+    for (uint8_t b = 0; b < 8; b++)
+      if (bits & (1 << b)) {
+        uint8_t *r = &customRows[(top + b) * 3];
+        r[0] |= mask >> 16;
+        r[1] |= mask >> 8;
+        r[2] |= mask;
+      }
+  }
+  float scale = doubleWidth ? 2.0f : 1.0f;
+  g->bits = customRows;
+  g->rows = 9;
+  g->rowBytes = 3;
+  g->columns = w;
+  g->columnWidth = 120.0f / pitchDpi[pitch] * scale;
+  g->advance = w * g->columnWidth;
+  g->font = Q_Correspondence;
+  return true;
 }

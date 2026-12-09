@@ -408,7 +408,7 @@ GSPRINTTEST_SRCS = tests/test-gsprinter.cpp apple/imagewriter.cpp apple/fx80.cpp
                    iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp \
                    $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp iigs/gsglobals.cpp
 
-tests/test-gsprinter: $(GSPRINTTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/scc8530.h apple/imagewriter.h serialdevice.h
+tests/test-gsprinter: $(GSPRINTTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/scc8530.h apple/imagewriter.h apple/iw-font.h apple/iw-corr-font.h apple/iw-nlq-font.h physicalprinter.h serialdevice.h
 	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSPRINTTEST_SRCS) -o tests/test-gsprinter
 
 test-gsprinter: tests/test-gsprinter

@@ -1,10 +1,10 @@
-#ifndef TEENSYDUINO
+#ifdef TEENSYDUINO
+  #include <Arduino.h>
+#else
   #define PROGMEM
 #endif
 
-// extern, so the ImageWriter II in imagewriter.cpp can borrow it
-extern const uint8_t Fx80Font[4864];
-const uint8_t Fx80Font[4864] ={
+const uint8_t Fx80Font[4864] PROGMEM = {
   // each character is 
   //    1 byte of proportional_size; 
   //    9x2 bytes of horizontal data (b/c each char is 12 bits wide, max)

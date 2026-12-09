@@ -319,7 +319,7 @@ static const char *itemLabel(uint8_t i)
     return buf;
   case IT_EJECTBOOT: return "Reboot and eject disks";
   case IT_DRIVE:     return machine->driveLabel(menu[i].drive);
-  case IT_CARDS:     return "Cards...";
+  case IT_CARDS:     return machine->hasSlotSettings() ? "Slots..." : "Cards...";
   case IT_DISPLAY:   return "Display...";
   case IT_PADDLES:   return "Paddles...";
   case IT_NETWORK:   return "Network...";
@@ -412,6 +412,8 @@ static bool cardsConfigChanged = false;
 
 static bool hdChanged = false;
 
+static void gsSnapshotSlots(BIOSMachine *m);
+
 static void saveCardConfig()
 {
   savedSlotDiskII = g_slotDiskII;
@@ -443,7 +445,7 @@ static const struct {
   uint8_t *slot;
 } cards[NCARDS] = {
   { "Disk II",          &g_slotDiskII },
-  { "Parallel printer", &g_slotParallel },
+  { "Parallel (FX-80)", &g_slotParallel },
   { "Hard disk",        &g_slotHD32 },
   { "Mouse",            &g_slotMouse },
   { "Mockingboard",     &g_slotMockingboard },
@@ -870,7 +872,10 @@ uint8_t BIOS::mainAction(int row)
       openBrowser(menu[row].drive);
       return SCR_BROWSE;
     }
-  case IT_CARDS:    return SCR_CARDS;
+  case IT_CARDS:
+    if (machine->hasSlotSettings())
+      gsSnapshotSlots(machine);
+    return SCR_CARDS;
   case IT_DISPLAY:  return SCR_DISPLAY;
   case IT_PADDLES:  return SCR_PADDLES;
   case IT_NETWORK:  return SCR_NETWORK;
@@ -948,6 +953,24 @@ uint8_t BIOS::mainScreen(bool redraw, int key)
   return SCR_MAIN;
 }
 
+// The IIgs's slot settings when the Cards screen opened, so we can
+// tell whether they changed (and thus that the IIgs has to restart)
+static uint8_t gsSlotsAtEntry[8];
+
+static void gsSnapshotSlots(BIOSMachine *m)
+{
+  for (uint8_t slot = 1; slot <= 7; slot++)
+    gsSlotsAtEntry[slot] = m->slotSetting(slot);
+}
+
+static bool gsSlotsChanged(BIOSMachine *m)
+{
+  for (uint8_t slot = 1; slot <= 7; slot++)
+    if (m->slotSetting(slot) != gsSlotsAtEntry[slot])
+      return true;
+  return false;
+}
+
 static void stepMachineCard(BIOSMachine *m, uint8_t c, int dir)
 {
   int s = m->cardSlot(c);
@@ -964,24 +987,23 @@ void BIOS::drawCards()
 {
   char buf[24];
 
-  if (machine->cardCount()) {
-    clear(" CARDS ");
-    uint8_t n = machine->cardCount();
-    for (uint8_t i = 0; i < n; i++) {
-      uint8_t row = (uint8_t)(3 + i);
-      put(row, LCOL, machine->cardName(i), sel == i ? ST_INV : ST_NORMAL);
-      uint8_t s = machine->cardSlot(i);
-      if (s) {
-        snprintf(buf, sizeof(buf), "slot %d", s);
-        put(row, VCOL, buf, ST_NORMAL);
-      } else
-        put(row, VCOL, "not installed", ST_DIM);
+  if (machine->hasSlotSettings()) {
+    // The IIgs: each slot is what's in it and its Control Panel setting
+    clear(" SLOTS ");
+    for (uint8_t slot = 1; slot <= 7; slot++) {
+      uint8_t row = (uint8_t)(2 * slot);
+      snprintf(buf, sizeof(buf), "Slot %d", slot);
+      put(row, 1, buf, sel == slot - 1 ? ST_INV : ST_NORMAL);
+      put(row, 8, machine->slotLabel(slot), ST_NORMAL);
     }
     const char *help;
     for (uint8_t l = 0; (help = machine->cardHelp(l)) != NULL; l++)
-      put((uint8_t)(14 + l), 2, help, ST_DIM);
-    put(19, 2, "Up/Down move, L/R or Return set.", ST_DIM);
-    put(20, 2, "Esc returns.", ST_DIM);
+      put((uint8_t)(16 + l), 1, help, ST_DIM);
+    put(21, 1, "Up/Down move, L/R or Return change.", ST_DIM);
+    if (gsSlotsChanged(machine))
+      bar(ROWS - 1, " Esc restarts the IIgs ");
+    else
+      bar(ROWS - 1, " A change restarts the IIgs ");
     g_display->flush();
     return;
   }
@@ -1030,40 +1052,49 @@ uint8_t BIOS::cardsScreen(bool redraw, int key)
 {
   bool paint = redraw;
 
-  if (machine->cardCount()) {
-    uint8_t n = machine->cardCount();
-    if (sel >= n)
+  if (machine->hasSlotSettings()) {
+    if (sel >= 7)
       sel = 0;
+    int dir = 0;
     switch (key) {
     case NOKEY:
       break;
     case PK_ESC:
+      // The ROM only reads the slot settings on a cold start
+      if (gsSlotsChanged(machine)) {
+        splash("Restarting the IIgs...");
+        leaveBIOS();
+        RebootAsIs();
+        return SCR_DONE;
+      }
       return SCR_MAIN;
     case PK_UARR:
-      sel = (uint8_t)(sel ? sel - 1 : n - 1);
+      sel = (uint8_t)(sel ? sel - 1 : 6);
       paint = true;
       break;
     case PK_DARR:
-      sel = (uint8_t)((sel + 1) % n);
+      sel = (uint8_t)((sel + 1) % 7);
       paint = true;
       break;
     case PK_LARR:
     case '-':
-      stepMachineCard(machine, sel, -1);
-      paint = true;
+      dir = -1;
       break;
     case PK_RARR:
     case PK_RET:
     case '+': case '=':
-      stepMachineCard(machine, sel, 1);
-      paint = true;
+      dir = 1;
       break;
     default:
-      if (key >= '0' && key <= '9' && machine->cardSlotAllowed(sel, (uint8_t)(key - '0'))) {
-        machine->setCardSlot(sel, (uint8_t)(key - '0'));
-        paint = true;
-      }
       break;
+    }
+    if (dir) {
+      uint8_t slot = (uint8_t)(sel + 1);
+      int n = machine->slotChoiceCount(slot);
+      int c = machine->slotChoice(slot);
+      c = (c < 0) ? 0 : (c + dir + n) % n;
+      machine->setSlotChoice(slot, (uint8_t)c);
+      paint = true;
     }
     if (paint) drawCards();
     return SCR_CARDS;
@@ -1372,7 +1403,10 @@ void BIOS::drawNetwork()
   } else
     put(y, VCOL, "not installed", ST_DIM);
   y++;
-  put(y++, 2, "Type digit to set slot; 0 removes it.", ST_DIM);
+  if (machine->hasSlotSettings())
+    put(y++, 2, "Set its slot on the Slots screen.", ST_DIM);
+  else
+    put(y++, 2, "Type digit to set slot; 0 removes it.", ST_DIM);
   y++;
 
   // --- the virtual LAN the NAT hands the Apple (both platforms) ---
@@ -1532,9 +1566,10 @@ uint8_t BIOS::networkScreen(bool redraw, int key)
   }
 
   // --- per-field key handling ----------------------------------------------
-  if (sel == F_SLOT && key != NOKEY) {
-    // Assign the Uthernet card's slot here (same effect as the Cards menu): a
-    // digit picks a slot directly, +/= steps forward, - steps back, 0 disables.
+  // On the IIgs the slot also sets the Control Panel, so it's set on the
+  // Slots screen, which then has to restart the IIgs
+  if (sel == F_SLOT && key != NOKEY && !machine->hasSlotSettings()) {
+    // Assign the Uthernet card's slot here (same effect as the Cards menu)
     int step = 0;
     int netCard = machine->networkCard();
     if (key >= '0' && key <= '9') {

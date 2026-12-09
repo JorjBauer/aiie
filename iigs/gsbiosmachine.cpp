@@ -1,4 +1,5 @@
 #include <stddef.h>
+#include <stdio.h>
 #ifdef TEENSYDUINO
 #include <Arduino.h>
 #else
@@ -14,6 +15,7 @@
 #include "hd32.h"
 #include "uthernet2.h"
 #include "globals.h"
+#include "gsbram.h"
 
 FLASHMEM bool GSBIOSMachine::hasFeature(uint8_t f)
 {
@@ -23,7 +25,7 @@ FLASHMEM bool GSBIOSMachine::hasFeature(uint8_t f)
     return true;
 #endif
   if (f == BIOS_CARDS)
-    return cardCount() > 0;
+    return true;
   if (f == BIOS_NETWORK)
     return u2Card >= 0;
   return f == BIOS_PADDLES && g_paddles != NULL;
@@ -152,7 +154,7 @@ FLASHMEM void GSBIOSMachine::setParallel(ParallelCard *card, uint8_t slot)
 {
   parallel = card;
   parCard = nCards;   // so setCardSlot() knows it's the printer card
-  parCard = addCard("Parallel printer", (Slot *)card, slot, NULL);
+  parCard = addCard("Parallel (FX-80)", (Slot *)card, slot, NULL);
 }
 
 // Slots 1-4 (5-7 are the drives and the hard drive), one card a slot
@@ -184,14 +186,126 @@ FLASHMEM void GSBIOSMachine::setCardSlot(uint8_t c, uint8_t slot)
 
 FLASHMEM const char *GSBIOSMachine::cardHelp(uint8_t line)
 {
-  // A card's ROM shows only with its slot set to "Your Card"; its I/O
-  // always does in slots 3 and 4 (enough for the Uthernet II)
   static const char * const help[] = {
-    "Type a slot, 1-4, or 0 to remove it.",
-    "In the Control Panel, set the slot to",
-    "\"Your Card\" (the Uthernet II works in",
-    "slot 3 or 4 without it).",
+    "A card choice puts our card in the",
+    "slot and sets the slot to Your Card.",
+    "The Control Panel (Control-Open Apple-",
+    "Esc) changes these settings too.",
     NULL
   };
   return help[line < 4 ? line : 4];
+}
+
+// What each slot can be. A card's choice also sets the slot to "Your
+// Card" in battery RAM, except the Uthernet II in slot 3: it has no ROM,
+// and "Your Card" there would turn off the built-in 80-column firmware
+// (the ROM turns on SLOTC3ROM for it).
+enum { CH_BUILTIN, CH_PARALLEL, CH_UTHERNET, CH_EMPTY, CH_HD };
+
+FLASHMEM uint8_t GSBIOSMachine::slotChoiceCount(uint8_t slot)
+{
+  if (slot <= 4)
+    return 4;
+  return 2;     // the built-in port or "Your Card" (the hard drive's, in 7)
+}
+
+FLASHMEM uint8_t GSBIOSMachine::choiceKind(uint8_t slot, uint8_t choice)
+{
+  if (slot <= 4) {
+    static const uint8_t kinds[4] = { CH_BUILTIN, CH_PARALLEL, CH_UTHERNET, CH_EMPTY };
+    return kinds[choice & 3];
+  }
+  if (slot == 7)
+    return choice ? CH_BUILTIN : CH_HD;   // the hard drive first: it's the default
+  return choice ? CH_EMPTY : CH_BUILTIN;
+}
+
+FLASHMEM int GSBIOSMachine::cardIn(uint8_t slot)
+{
+  for (uint8_t i = 0; i < nCards; i++)
+    if (cards[i].slot == slot)
+      return i;
+  return -1;
+}
+
+FLASHMEM uint8_t GSBIOSMachine::slotSetting(uint8_t slot)
+{
+  return mmu->rtc.bram[GSBRAM_SLOT(slot)];
+}
+
+FLASHMEM void GSBIOSMachine::setSetting(uint8_t slot, uint8_t v)
+{
+  if (slot >= 1 && slot <= 7 && slotSetting(slot) != v)
+    gsBramSetSlot(mmu->rtc.bram, slot, v);
+}
+
+FLASHMEM int GSBIOSMachine::slotChoice(uint8_t slot)
+{
+  uint8_t n = slotChoiceCount(slot);
+  int c = cardIn(slot);
+  uint8_t v = slotSetting(slot);
+  for (uint8_t i = 0; i < n; i++) {
+    uint8_t k = choiceKind(slot, i);
+    if ((k == CH_PARALLEL && c >= 0 && c == parCard) ||
+        (k == CH_UTHERNET && c >= 0 && c == u2Card) ||
+        (k == CH_BUILTIN && c < 0 && v == GSBRAM_BUILTIN) ||
+        ((k == CH_EMPTY || k == CH_HD) && c < 0 && v == GSBRAM_YOURCARD))
+      return i;
+  }
+  return -1;
+}
+
+FLASHMEM void GSBIOSMachine::setSlotChoice(uint8_t slot, uint8_t choice)
+{
+  uint8_t k = choiceKind(slot, choice);
+  int want = (k == CH_PARALLEL) ? parCard : (k == CH_UTHERNET) ? u2Card : -1;
+  int there = cardIn(slot);
+  if (there >= 0 && there != want)
+    setCardSlot((uint8_t)there, 0);
+  if (want >= 0) {
+    uint8_t was = cards[want].slot;
+    if (was != slot) {
+      setCardSlot((uint8_t)want, 0);
+      if (was && slotSetting(was) == GSBRAM_YOURCARD)
+        setSetting(was, GSBRAM_BUILTIN);
+      setCardSlot((uint8_t)want, slot);
+    }
+  }
+  if (k == CH_BUILTIN)
+    setSetting(slot, GSBRAM_BUILTIN);
+  else if (k == CH_UTHERNET && slot == 3)
+    setSetting(slot, GSBRAM_BUILTIN);
+  else
+    setSetting(slot, GSBRAM_YOURCARD);
+}
+
+// The built-in ports are the Control Panel's names (ROM 3's strings);
+// slot 1 is the SCC's port 1 (the printer port)
+FLASHMEM const char *GSBIOSMachine::slotLabel(uint8_t slot)
+{
+  static const char * const builtin[8] = {
+    "", "Printer port: ImageWriter II", "Modem port", "Built-in text display",
+    "Mouse port (ADB)", "Smart Port: 3.5\" drives", "Disk port: 5.25\" drives",
+    "AppleTalk (not emulated)" };
+  static char buf[40];
+  uint8_t v = slotSetting(slot);
+  int c = cardIn(slot);
+  if (c >= 0) {
+    const char *name = (c == parCard) ? "Parallel FX-80" : "Uthernet II";
+    if (c == u2Card && slot == 3)
+      snprintf(buf, sizeof(buf), "%s + text display", name);
+    else if (v == GSBRAM_YOURCARD)
+      snprintf(buf, sizeof(buf), "%s (Your Card)", name);
+    else
+      snprintf(buf, sizeof(buf), "%s (no Your Card)", name);
+    return buf;
+  }
+  if (v == GSBRAM_BUILTIN)
+    return builtin[slot];
+  if (v == GSBRAM_YOURCARD)
+    return slot == 7 ? "Hard drive (Your Card)" : "Empty (Your Card)";
+  if (v == 2 && slot <= 2)
+    return "AppleTalk (not emulated)";
+  snprintf(buf, sizeof(buf), "Control Panel's value %d", v);
+  return buf;
 }
