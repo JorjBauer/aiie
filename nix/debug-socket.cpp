@@ -8,6 +8,7 @@
 #include "sdl-keyboard.h"
 #include "sdl-display.h"
 #include "sdl-mouse.h"
+#include "sdl-printer.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,7 +147,7 @@ void DebugSocket::serve()
       if (b < 0) break;
       switch (b) {
       case 'c': case 's': case 'S': case 'h': case 'y':
-      case 'q': case 'p': case '?':
+      case 'q': case 'p': case '?': case 'R':
 	{
 	  char one[2] = { (char)b, 0 };
 	  push(one, 1);
@@ -442,8 +443,8 @@ void DebugSocket::handle(char *cmd)
   const char *args = cmd + 1;
 
   // The rest of the commands need the //e's CPU, memory, or keyboard
-  if (gsBIOSKey && !strchr("QqBP", cmd[0])) {
-    reply("The IIgs only has Q, q, B, and P for now\r\n");
+  if (gsBIOSKey && !strchr("QqBPR", cmd[0])) {
+    reply("The IIgs only has Q, q, B, P, and R for now\r\n");
     prompt();
     return;
   }
@@ -788,6 +789,12 @@ void DebugSocket::handle(char *cmd)
     }
     break;
 
+  case 'R': // the printer's roll saved as PNGs, like S in the SDL window
+    ((SDLPrinter *)g_printer)->savePng();
+    reply("Saved the printer roll (see the log for the page files)\r\n");
+    prompt();
+    break;
+
   case 'M': // the emulated mouse, for driving a mouse-only program from a
             // script. "M <x> <y>" puts the pointer at a position in the mouse
             // card's clamp space (whatever the program set up); "M +dx +dy"
@@ -872,6 +879,7 @@ void DebugSocket::handle(char *cmd)
       "  K text                 type keystrokes into the //e (\\r \\t \\e \\0 \\\\ \\xHH)\r\n"
       "  B [text]               enter the BIOS, then type into it (\\r \\t \\e \\d \\U \\D \\L \\R \\xHH)\r\n"
       "  P [screen] path        write a PNG of the panel; 'screen' crops to the video area\r\n"
+      "  R                      save the printer's roll to page PNGs and clear it\r\n"
       "  M x y | M +dx +dy      move the emulated mouse (absolute | relative); M d / M u press and release\r\n"
       "  q                      detach; a paused machine resumes\r\n"
       "  Q [y]                  quit the emulator; Q alone asks first\r\n");

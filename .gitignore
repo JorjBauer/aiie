@@ -3,6 +3,7 @@ __MACOSX
 apple2e.rom
 iigs-rom3.rom
 disk.rom
+ssc.rom
 *~
 *.o
 apple/applemmu-rom.h
@@ -11,6 +12,7 @@ apple/diskii-rom.h
 apple/parallel-rom.h
 apple/hd32-rom.h
 apple/mouse-rom.h
+apple/ssc-rom.h
 apple/*.lst
 aiie-sdl
 mockingboard-d.rom

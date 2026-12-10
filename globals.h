@@ -91,6 +91,7 @@ extern uint8_t g_slotMouse;
 extern uint8_t g_slotMockingboard;
 extern uint8_t g_slotSoundSpeech;
 extern uint8_t g_slotUthernet;
+extern uint8_t g_slotSSC;
 
 // WiFi credentials for the Teensy's ESP co-processor (Uthernet MAC-RAW mode).
 // Empty SSID means "not configured"; the ESP joins nothing.

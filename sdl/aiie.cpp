@@ -871,6 +871,9 @@ int main(int argc, char *argv[])
       if (p.version >= 15 && p.slotSoundSpeech <= 7) {
         g_slotSoundSpeech = p.slotSoundSpeech;
       }
+      if (p.version >= 17 && p.slotSSC <= 7 && p.slotSSC != 3) {
+        g_slotSSC = p.slotSSC;
+      }
     }
   }
 
@@ -1036,6 +1039,9 @@ void readPrefs()
     if (p.version >= 15 && p.slotSoundSpeech <= 7) {
       g_slotSoundSpeech = p.slotSoundSpeech;
     }
+    if (p.version >= 17 && p.slotSSC <= 7 && p.slotSSC != 3) {
+      g_slotSSC = p.slotSSC;
+    }
     if (p.disk1[0]) {
       ((AppleVM *)g_vm)->insertDisk(0, p.disk1);
       strcpy(disk1name, p.disk1);
@@ -1086,6 +1092,7 @@ void writePrefs()
   p.slotMouse = g_slotMouse;
   p.slotMockingboard = g_slotMockingboard;
   p.slotSoundSpeech = g_slotSoundSpeech;
+  p.slotSSC = g_slotSSC;
   p.slotUthernet = g_slotUthernet;
   strncpy(p.wifiSSID, g_wifiSSID, sizeof(p.wifiSSID)); p.wifiSSID[sizeof(p.wifiSSID)-1]=0;
   strncpy(p.wifiPass, g_wifiPass, sizeof(p.wifiPass)); p.wifiPass[sizeof(p.wifiPass)-1]=0;

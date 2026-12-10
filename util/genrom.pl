@@ -8,18 +8,21 @@ my $diskrom = shift || die "Must also provide the path to an Apple //e Disk II R
 my $parallelrom = shift || die "Must also provide the path to parallel.rom (assembled from apple/parallelrom.s)";
 my $hdrom = shift || die "Must also provide the path to hd32.rom (assembled from apple/hd32rom.s)";
 my $mouserom = shift || die "Also need the path to a mouse.rom image";
+my $sscrom = shift || die "Also need the path to ssc.rom (a Super Serial Card ROM image)";
     
 validate($romfile, 32768, "an Apple //e ROM image");
 validate($diskrom, 256, "a DiskII ROM image");
 validate($parallelrom, 256, "parallel.rom, assembled from apple/parallelrom.s");
 validate($hdrom, 256, "hd32.rom, assembled from apple/hd32rom.s");
 validate($mouserom, 256, "mouse.rom, compiled as part of Aiie");
+validate($sscrom, 2048, "a Super Serial Card ROM image");
 
 dumpRom($romfile, "apple/applemmu-rom.h", "romData", 32768);
 dumpRom($diskrom, "apple/diskii-rom.h", "romData", 256);
 dumpRom($parallelrom, "apple/parallel-rom.h", "romData", 256);
 dumpRom($hdrom, "apple/hd32-rom.h", "romData", 256);
 dumpRom($mouserom, "apple/mouse-rom.h", "romData", 256);
+dumpRom($sscrom, "apple/ssc-rom.h", "romData", 2048);
 exit 0;
 
 sub validate {

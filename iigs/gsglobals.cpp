@@ -36,6 +36,7 @@ uint8_t g_slotMouse = 0;
 uint8_t g_slotMockingboard = 0;
 uint8_t g_slotSoundSpeech = 0;
 uint8_t g_slotUthernet = 0;
+uint8_t g_slotSSC = 0;
 char g_natFwd[48] = "";
 uint16_t g_natPortOffset = 8000;
 char g_natSubnet[16] = "10.0.2.0";

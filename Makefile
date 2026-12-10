@@ -23,9 +23,9 @@ SDLOBJS=sdl/sdl-speaker.o sdl/sdl-display.o sdl/sdl-keyboard.o sdl/sdl-paddles.o
 # The IIgs, which aiie-sdl runs with --gs or from the BIOS's Machine
 # row. These stay out of aiie.mk's core list so the other builds that
 # share it don't get them.
-GSOBJS=cpu816.o iigs/gsmmu.o iigs/scc8530.o apple/imagewriter.o iigs/adb.o iigs/iwm.o iigs/disk35.o iigs/disk525.o iigs/gsrtc.o iigs/doc5503.o iigs/gsdisplay.o iigs/gsbiosmachine.o sdl/sdl-gs-speaker.o sdl/aiie-gs.o
+GSOBJS=cpu816.o iigs/gsmmu.o iigs/scc8530.o iigs/adb.o iigs/iwm.o iigs/disk35.o iigs/disk525.o iigs/gsrtc.o iigs/doc5503.o iigs/gsdisplay.o iigs/gsbiosmachine.o sdl/sdl-gs-speaker.o sdl/aiie-gs.o
 
-ROMS=apple/applemmu-rom.h apple/diskii-rom.h apple/parallel-rom.h apple/hd32-rom.h apple/mouse-rom.h
+ROMS=apple/applemmu-rom.h apple/diskii-rom.h apple/parallel-rom.h apple/hd32-rom.h apple/mouse-rom.h apple/ssc-rom.h
 
 # Some objects include the generated ROM headers, so every object waits
 # for them. Without this a parallel build of a fresh tree compiles those
@@ -62,7 +62,7 @@ TEENSY_SDIMAGE ?= AIIE.HEX
 PORT          ?=
 
 .PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gs35 test-gs525 test-gstext test-gsvideo test-gssmall test-gskbd test-gsdoc test-gsirq test-gsuthernet test-gsprinter test-gsrtc test-iwm
-.PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage teensy-gsbench teensy-gsbench-upload gsrom
+.PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-ssc test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage teensy-gsbench teensy-gsbench-upload gsrom
 
 all:
 	@echo You want \'make sdl\' or \'make teensy\'.
@@ -243,6 +243,18 @@ PARROMTEST_FLAGS = $(VIDEO7TEST_FLAGS)
 test-parallelrom: roms $(PARROMTEST_SRCS)
 	g++ $(PARROMTEST_FLAGS) $(PARROMTEST_SRCS) -o tests/test-parallelrom
 	./tests/test-parallelrom
+
+SSCTEST_SRCS = tests/test-ssc.cpp \
+               apple/appledisplay.cpp apple/applemmu.cpp \
+               apple/ssc.cpp apple/imagewriter.cpp \
+               apple/noslotclock.cpp nix/nix-clock.cpp \
+               cpu.cpp vmram.cpp lcg.cpp LRingBuffer.cpp \
+               nix/nix-filemanager.cpp physicaldisplay.cpp
+SSCTEST_FLAGS = $(VIDEO7TEST_FLAGS)
+
+test-ssc: roms $(SSCTEST_SRCS)
+	g++ $(SSCTEST_FLAGS) $(SSCTEST_SRCS) -o tests/test-ssc
+	./tests/test-ssc
 
 # The two monochrome display types must emit nothing but white and black
 # from the graphics renderers, at full width: see tests/test-monovideo.cpp.
@@ -441,8 +453,10 @@ iigs/gsrom-rom.h: iigs-rom3.rom util/gengsrom.pl
 # apple/hd32rom.s, apple/mouserom.s and apple/parallelrom.s. The assembled
 # images are bundled in the tree, so no build needs an assembler;
 # "make firmware" rebuilds them after a source change.
-roms: apple2e.rom disk.rom parallel.rom hd32.rom mouse.rom iigs/gsrom-rom.h
-	./util/genrom.pl apple2e.rom disk.rom parallel.rom hd32.rom mouse.rom
+# ssc.rom is Apple's Super Serial Card ROM, which the user supplies
+# (like apple2e.rom and disk.rom) until I make a cleanroom replacement.
+roms: apple2e.rom disk.rom parallel.rom hd32.rom mouse.rom ssc.rom iigs/gsrom-rom.h
+	./util/genrom.pl apple2e.rom disk.rom parallel.rom hd32.rom mouse.rom ssc.rom
 
 # Reassemble the bundled card ROMs. Needs ca65 and ld65 (the cc65 suite).
 # Deliberately not a prerequisite of anything else.
@@ -462,8 +476,10 @@ apple/parallel-rom.h: roms
 
 apple/mouse-rom.h: roms
 
+apple/ssc-rom.h: roms
+
 clean:
-	rm -f *.o *~ */*.o */*~ testharness.basic testharness.verbose testharness.extended testharness apple/diskii-rom.h apple/applemmu-rom.h apple/parallel-rom.h apple/hd32-rom.h apple/hd32rom.o apple/hd32rom.lst apple/mouse-rom.h apple/mouserom.o apple/mouserom.lst apple/parallelrom.o apple/parallelrom.lst iigs/gsrom-rom.h aiie-sdl *.d */*.d $(WOZCORE_OBJS) wozzle/src/*.d
+	rm -f *.o *~ */*.o */*~ testharness.basic testharness.verbose testharness.extended testharness apple/diskii-rom.h apple/applemmu-rom.h apple/parallel-rom.h apple/hd32-rom.h apple/hd32rom.o apple/hd32rom.lst apple/mouse-rom.h apple/ssc-rom.h apple/mouserom.o apple/mouserom.lst apple/parallelrom.o apple/parallelrom.lst iigs/gsrom-rom.h aiie-sdl *.d */*.d $(WOZCORE_OBJS) wozzle/src/*.d
 	rm -rf $(TEENSY_BUILD)
 
 # Automatic dependency handling

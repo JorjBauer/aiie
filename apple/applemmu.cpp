@@ -1554,25 +1554,7 @@ void AppleMMU::resetRAM()
 	}
       }
 
-      // See if there's an extended 2k ROM for this peripheral (0xC800..0xCFFF)
-      if (slots[slotnum]->hasExtendedRom()) {
-	for (int j=0; j<8; j++) {
-	  // Load each of the 256 byte chunks separately to its own VMRam page
-	  uint16_t slotPage = 0;
-	  if (slotnum == 4) {
-	    slotPage = _pageNumberForRam(0xC8 + j, 2);
-	  } else {
-#ifndef TEENSYDUINO
-	    fprintf(stderr, "ERROR: unsupported extended ROM peripheral in slot %d\n", slotnum);
-	    exit(1);
-#endif
-	  }
-	  if (slotPage) {
-	    uint8_t *p = g_ram.memPtr(slotPage << 8);
-	    slots[slotnum]->loadExtendedRom(p, j * 256);
-	  }
-	}
-      }
+      loadExtendedRom(slotnum);
     }
   }
 
@@ -1597,6 +1579,21 @@ void AppleMMU::setSlot(int8_t slotnum, Slot *peripheral)
     for (int i=0; i<256; i++) {
       g_ram.writeByte( (page0 << 8) + i, tmpBuf[i] );
     }
+    loadExtendedRom(slotnum);
+  }
+}
+
+// A card's 2K ROM for $C800-$CFFF goes in variant 2 of those
+// pages. There's only the one variant, so only one card with a $C800
+// ROM can be installed - the SSC is the only one I've got right
+// now...
+void AppleMMU::loadExtendedRom(int8_t slotnum)
+{
+  if (!slots[slotnum] || !slots[slotnum]->hasExtendedRom())
+    return;
+  for (int j=0; j<8; j++) {
+    uint8_t *p = g_ram.memPtr(_pageNumberForRam(0xC8 + j, 2) << 8);
+    slots[slotnum]->loadExtendedRom(p, j * 256);
   }
 }
 
@@ -1725,7 +1722,8 @@ void AppleMMU::updateMemoryPages()
 
   // A latched card's 2k ROM at C800..CFFF, unless INTCXROM or INTC8ROM
   // puts the internal ROM there.
-  if (slotLatch == 4 && !intcxrom && !intc8rom) {
+  if (slotLatch > 0 && slots[slotLatch] && slots[slotLatch]->hasExtendedRom() &&
+      !intcxrom && !intc8rom) {
     for (int i=0xc8; i <= 0xcf; i++) {
       readPages[i] = _pageNumberForRam(i, 2);
     }

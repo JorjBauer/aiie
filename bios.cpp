@@ -407,6 +407,7 @@ static uint8_t savedSlotMouse;
 static uint8_t savedSlotMockingboard;
 static uint8_t savedSlotSoundSpeech;
 static uint8_t savedSlotUthernet;
+static uint8_t savedSlotSSC;
 static uint8_t savedRamworksSize;
 static bool cardsConfigChanged = false;
 
@@ -423,6 +424,7 @@ static void saveCardConfig()
   savedSlotMockingboard = g_slotMockingboard;
   savedSlotSoundSpeech = g_slotSoundSpeech;
   savedSlotUthernet = g_slotUthernet;
+  savedSlotSSC = g_slotSSC;
   savedRamworksSize = g_ramworksSize;
   cardsConfigChanged = false;
 }
@@ -436,23 +438,26 @@ static bool slotsMatchSaved()
           g_slotMockingboard == savedSlotMockingboard &&
           g_slotSoundSpeech == savedSlotSoundSpeech &&
           g_slotUthernet == savedSlotUthernet &&
+          g_slotSSC == savedSlotSSC &&
           g_ramworksSize == savedRamworksSize);
 }
 
-#define NCARDS 7
+#define NCARDS 8
 static const struct {
   const char *name;
   uint8_t *slot;
 } cards[NCARDS] = {
   { "Disk II",          &g_slotDiskII },
   { "Parallel (FX-80)", &g_slotParallel },
+  { "SSC (ImageWriter)", &g_slotSSC },
   { "Hard disk",        &g_slotHD32 },
   { "Mouse",            &g_slotMouse },
   { "Mockingboard",     &g_slotMockingboard },
   { "Sound/Speech I",   &g_slotSoundSpeech },
   { "Uthernet II",      &g_slotUthernet },
 };
-#define CARD_MOUSE 3
+#define CARD_SSC 2
+#define CARD_MOUSE 4
 #define CARD_RW NCARDS
 #define CARD_DEFAULTS (NCARDS + 1)
 #define NCARDROWS (NCARDS + 2)
@@ -517,7 +522,8 @@ static bool placeCard(int card, uint8_t slot)
   if (!isSelectableSlot(slot)) return false;
   // The mouse has a boot ROM, so in slot 3 it would sit behind the internal
   // 80-column firmware and never be found. Any other slot works.
-  if (card == CARD_MOUSE && slot == 3) return false;
+  // The SSC's ROM is the same.
+  if ((card == CARD_MOUSE || card == CARD_SSC) && slot == 3) return false;
   *var = slot;
   if (slot != 0) resolveSlotConflict(var); // move any card already there
   cardsConfigChanged = !slotsMatchSaved();
@@ -539,7 +545,7 @@ static void stepCard(int card, int dir)
   for (int i = 0; i < NSLOTCHOICES; i++)
     if (kSelectableSlots[i] == cur) { idx = i; break; }
   idx = (idx + dir + NSLOTCHOICES) % NSLOTCHOICES;
-  if (card == CARD_MOUSE && kSelectableSlots[idx] == 3)   // step past slot 3
+  if ((card == CARD_MOUSE || card == CARD_SSC) && kSelectableSlots[idx] == 3)   // step past slot 3
     idx = (idx + dir + NSLOTCHOICES) % NSLOTCHOICES;
   placeCard(card, kSelectableSlots[idx]);
 }
@@ -566,6 +572,7 @@ static void defaultCards()
   g_slotMockingboard = 4;
   g_slotSoundSpeech = 0;
   g_slotUthernet = 0;
+  g_slotSSC = 0;
   g_ramworksSize = 0;
   cardsConfigChanged = !slotsMatchSaved();
 }
@@ -1034,12 +1041,12 @@ void BIOS::drawCards()
       put(row, VCOL, "not installed", ST_DIM);
   }
 
-  put(14, 2, "A digit is the slot; 0 removes it.", ST_DIM);
-  put(15, 2, "On RamWorks it is the size in MB.", ST_DIM);
-  put(16, 2, "Slot 3 suits only the Uthernet.", ST_DIM);
-  put(17, 2, "The mouse takes any other slot.", ST_DIM);
-  put(19, 2, "Up/Down move, L/R or Return set.", ST_DIM);
-  put(20, 2, "Esc returns.", ST_DIM);
+  put(15, 2, "A digit is the slot; 0 removes it.", ST_DIM);
+  put(16, 2, "On RamWorks it is the size in MB.", ST_DIM);
+  put(17, 2, "Slot 3 suits only the Uthernet.", ST_DIM);
+  put(18, 2, "The mouse and SSC take any other slot.", ST_DIM);
+  put(20, 2, "Up/Down move, L/R or Return set.", ST_DIM);
+  put(21, 2, "Esc returns.", ST_DIM);
 
   if (cardsConfigChanged)
     bar(ROWS - 1, " Resume is off until a restart ");

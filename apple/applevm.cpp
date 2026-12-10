@@ -30,6 +30,7 @@ AppleVM::AppleVM()
   saver = NULL;
   disk6 = new DiskII((AppleMMU *)mmu);
   parallel = new ParallelCard();
+  ssc = new SSC();
   hd32 = new HD32((AppleMMU *)mmu);
   mouse = new Mouse();
   mockingboard = new Mockingboard();
@@ -43,6 +44,7 @@ AppleVM::AppleVM()
 
   if (g_slotDiskII) ((AppleMMU *)mmu)->setSlot(g_slotDiskII, disk6);
   if (g_slotParallel) ((AppleMMU *)mmu)->setSlot(g_slotParallel, parallel);
+  if (g_slotSSC) ((AppleMMU *)mmu)->setSlot(g_slotSSC, ssc);
   if (g_slotHD32) ((AppleMMU *)mmu)->setSlot(g_slotHD32, hd32);
   if (g_slotMouse) ((AppleMMU *)mmu)->setSlot(g_slotMouse, mouse);
   if (g_slotMockingboard) ((AppleMMU *)mmu)->setSlot(g_slotMockingboard, mockingboard);
@@ -61,6 +63,7 @@ void AppleVM::reassignSlots()
 
   if (g_slotDiskII) ((AppleMMU *)mmu)->setSlot(g_slotDiskII, disk6);
   if (g_slotParallel) ((AppleMMU *)mmu)->setSlot(g_slotParallel, parallel);
+  if (g_slotSSC) ((AppleMMU *)mmu)->setSlot(g_slotSSC, ssc);
   if (g_slotHD32) ((AppleMMU *)mmu)->setSlot(g_slotHD32, hd32);
   if (g_slotMouse) ((AppleMMU *)mmu)->setSlot(g_slotMouse, mouse);
   if (g_slotMockingboard) ((AppleMMU *)mmu)->setSlot(g_slotMockingboard, mockingboard);
@@ -172,6 +175,7 @@ void AppleVM::cpuMaintenance(int64_t cycles)
   if (mouse) mouse->maintainMouse(cycles);
   if (mockingboard) mockingboard->update(cycles);
   if (soundspeech) soundspeech->update(cycles);
+  if (g_slotSSC) ssc->maintain(cycles);
   // Don't poll networking if the card's not installed - it eats up
   // time in the critical path for CPU timing
   if (uthernet && g_slotUthernet) uthernet->tick(cycles);

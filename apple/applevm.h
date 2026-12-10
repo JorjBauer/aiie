@@ -7,6 +7,7 @@
 #include "hd32.h"
 #include "vmkeyboard.h"
 #include "parallelcard.h"
+#include "ssc.h"
 #include "mouse.h"
 #include "mockingboard.h"
 #include "uthernet2.h"
@@ -71,6 +72,7 @@ class AppleVM : public VM, public BIOSMachine {
   VMKeyboard *keyboard;
   void (*saver)();
   ParallelCard *parallel;
+  SSC *ssc;
   Mouse *mouse;
   Uthernet2 *uthernet;
 };

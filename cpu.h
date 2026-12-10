@@ -140,6 +140,7 @@ extern optype_t opcodes[256];
 #define IRQSRC_OTHER        0x01  // the mouse, and anything that doesn't say
 #define IRQSRC_MOCKINGBOARD 0x02
 #define IRQSRC_SOUNDSPEECH  0x04
+#define IRQSRC_SSC          0x08  // the Super Serial Card's 6551
 
 class Cpu {
  public:
