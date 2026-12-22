@@ -22,9 +22,9 @@
 // handle yet goes to unhandledIO, so the harness can report it.
 //
 // FIXME: minimal implementation; slot cards get just their I/O and
-// $Cn00 ROM page (no $C800 space) and can't interrupt, and there's no
-// SCC. The ADB microcontroller answers only
-// what the ROM requires, plus the keyboard and mouse.
+// $Cn00 ROM page (no $C800 space) and can't interrupt. The ADB
+// microcontroller answers only what the ROM requires, plus the
+// keyboard and mouse.
 
 // SHADOW ($C035): a set bit turns that shadowing off
 #define SHAD_TXTPG1   0x01   // text page 1, banks $00 and $01
