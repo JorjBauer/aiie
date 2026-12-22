@@ -13,6 +13,7 @@ apple/parallel-rom.h
 apple/hd32-rom.h
 apple/mouse-rom.h
 apple/ssc-rom.h
+apple/sscrom-rom.h
 apple/*.lst
 aiie-sdl
 mockingboard-d.rom
