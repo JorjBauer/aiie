@@ -6,11 +6,8 @@
 #include "imagewriter.h"
 #include "applemmu.h"
 
-#ifdef SSC_CLEANROOM_ROM
+//* The 2K ROM, assembled from apple/sscrom.s and packaged by util/genrom.pl
 #include "sscrom-rom.h"
-#else
-#include "ssc-rom.h"
-#endif
 
 // FLASHMEM: the card runs from flash on the Teensy, to keep RAM1's code
 // under its 32K bank boundary

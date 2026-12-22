@@ -1,1 +1,0 @@
-../apple/ssc-rom.h
