@@ -26,7 +26,7 @@ uint8_t g_luminanceCutoff = 122;
 uint8_t g_slotDiskII = 6;
 uint8_t g_slotParallel = 1;
 uint8_t g_slotHD32 = 7;
-uint8_t g_slotMouse = 0;      // mouse ROM is slot-4-only; 0 = off. Valid: 0 or 4.
+uint8_t g_slotMouse = 0;      // off by default; any slot but 3
 uint8_t g_slotMockingboard = 4;
 uint8_t g_slotSoundSpeech = 0;   // Sound/Speech I; off by default
 uint8_t g_slotUthernet = 0; // 0 = disabled; set to a slot number to enable

@@ -36,7 +36,7 @@ The IIgs (aiie-sdl's --gs, and the Teensy build) also needs the IIgs's ROM 3, ba
 
 "make roms" (or any other target that relies on the ROMs) will build all of those.
 
-The hard-disk card's ROM (hd32.rom), the mouse card's ROM (mouse.rom) and the parallel printer card's ROM (parallel.rom) are Aiie's own, written for the 65C02 in apple/hd32rom.s, apple/mouserom.s and apple/parallelrom.s. The assembled images are bundled, so nothing has to be downloaded or assembled to build. After changing a source, "make firmware" reassembles them; that needs ca65 and ld65 from the cc65 suite. The printer ROM keeps the Apple card's Control-I commands (I/M reset, K/O toggle the line feed, nH/nL and nJ/nN set the width and stop the screen echo, a control character becomes the new command character) and keeps Applesoft's cursor column in step with the printer so PRINT with commas, TAB( and HTAB line up on paper.
+The hard-disk card's ROM (hd32.rom), the mouse card's ROM (mouse.rom), the parallel printer card's ROM (parallel.rom), and the Super Serial Card's ROM (sscrom.rom) are Aiie's own, written for the 65C02 in apple/hd32rom.s, apple/mouserom.s, apple/parallelrom.s, and apple/sscrom.s. The assembled images are bundled, so nothing has to be downloaded or assembled to build. After changing a source, "make firmware" reassembles them; that needs ca65 and ld65 from the cc65 suite. The Super Serial Card's ROM keeps the card's printer and communications modes, and the commands in Apple's manual for the card. The parallel printer ROM keeps the Apple card's Control-I commands (I/M reset, K/O toggle the line feed, nH/nL and nJ/nN set the width and stop the screen echo, a control character becomes the new command character) and keeps Applesoft's cursor column in step with the printer so PRINT with commas, TAB( and HTAB line up on paper.
 
 # Building (for the Teensy)
 
@@ -89,9 +89,11 @@ Assigns cards to slots 1 through 7, or 0 to remove a card. Type a digit to put t
 
 * **Disk II**: default slot 6.
 * **Parallel printer**: default slot 1.
+* **SSC (ImageWriter)**: a Super Serial Card with an ImageWriter II attached; off by default; works in any slot but 3.
 * **Hard disk**: default slot 7.
 * **Mouse**: off by default; works in any slot but 3.
 * **Mockingboard**: default slot 4.
+* **Sound/Speech I**: off by default.
 * **Uthernet II**: off by default.
 * **RamWorks**: the size of the auxiliary memory expansion, in megabytes, or "not installed".
 * **Reset to defaults**: restores the default slot assignments.
