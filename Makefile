@@ -23,7 +23,7 @@ SDLOBJS=sdl/sdl-speaker.o sdl/sdl-display.o sdl/sdl-keyboard.o sdl/sdl-paddles.o
 # The IIgs, which aiie-sdl runs with --gs or from the BIOS's Machine
 # row. These stay out of aiie.mk's core list so the other builds that
 # share it don't get them.
-GSOBJS=cpu816.o iigs/gsmmu.o iigs/scc8530.o iigs/adb.o iigs/iwm.o iigs/disk35.o iigs/disk525.o iigs/gsrtc.o iigs/doc5503.o iigs/gsdisplay.o iigs/gsbiosmachine.o sdl/sdl-gs-speaker.o sdl/aiie-gs.o
+GSOBJS=$(AIIE_GS_OBJS) sdl/sdl-gs-speaker.o sdl/aiie-gs.o
 
 ROMS=apple/applemmu-rom.h apple/diskii-rom.h apple/parallel-rom.h apple/hd32-rom.h apple/mouse-rom.h apple/sscrom-rom.h
 

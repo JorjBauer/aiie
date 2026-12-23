@@ -37,6 +37,7 @@ FLASHMEM GSBIOSMachine::GSBIOSMachine(GSMMU *mmu, Cpu816 *cpu, HD32 *hd32)
   this->cpu = cpu;
   this->hd32 = hd32;
   saver = NULL;
+  setPanelHelp("The Control Panel (Control-Open Apple-", "Esc) also changes these settings.");
   nCards = 0;
   u2Card = parCard = -1;
   parallel = NULL;
@@ -186,14 +187,19 @@ FLASHMEM void GSBIOSMachine::setCardSlot(uint8_t c, uint8_t slot)
 
 FLASHMEM const char *GSBIOSMachine::cardHelp(uint8_t line)
 {
-  static const char * const help[] = {
-    "A card choice puts our card in the",
-    "slot and sets the slot to Your Card.",
-    "The Control Panel (Control-Open Apple-",
-    "Esc) changes these settings too.",
-    NULL
-  };
-  return help[line < 4 ? line : 4];
+  switch (line) {
+  case 0: return "A card choice puts our card in the";
+  case 1: return "slot and sets the slot to Your Card.";
+  case 2: return panelHelp[0];
+  case 3: return panelHelp[1];
+  }
+  return NULL;
+}
+
+FLASHMEM void GSBIOSMachine::setPanelHelp(const char *line1, const char *line2)
+{
+  panelHelp[0] = line1;
+  panelHelp[1] = line2;
 }
 
 // What each slot can be. A card's choice also sets the slot to "Your

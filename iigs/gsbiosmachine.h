@@ -49,6 +49,10 @@ class GSBIOSMachine : public BIOSMachine {
   virtual bool cardSlotAllowed(uint8_t c, uint8_t slot);
   virtual void setCardSlot(uint8_t c, uint8_t slot);
   virtual const char *cardHelp(uint8_t line);
+  // The Slots screen's two lines about opening the Control Panel. The
+  // Electron app needs its own because Control-Open Apple-Esc opens the
+  // BIOS there. The strings have to outlive this object.
+  void setPanelHelp(const char *line1, const char *line2);
 
   virtual bool hasSlotSettings() { return true; }
   virtual uint8_t slotSetting(uint8_t slot);
@@ -79,6 +83,7 @@ class GSBIOSMachine : public BIOSMachine {
   void setSetting(uint8_t slot, uint8_t v);
   uint8_t choiceKind(uint8_t slot, uint8_t choice);
   void (*saver)();
+  const char *panelHelp[2];
   enum { K_35, K_525, K_HD };
   struct Drive {
     uint8_t kind;

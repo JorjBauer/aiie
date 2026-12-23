@@ -18,6 +18,7 @@
 #   AIIE_CORE_SRCS    the machine itself: CPU, MMU, cards, BIOS, debugger
 #   AIIE_DISK_SRCS    just the Disk II and its disk images (in CORE too)
 #   AIIE_NIX_SRCS     the POSIX file manager, clock and prefs
+#   AIIE_GS_SRCS      the IIgs (not in CORE; it needs iigs-rom3.rom)
 #   AIIE_CFLAGS       the include paths all of those need
 #   ..._OBJS          the matching objects, next to their sources
 #
@@ -50,8 +51,16 @@ AIIE_CORE_SRCS := $(addprefix $(AIIE_P),cpu.cpp apple/appledisplay.cpp apple/app
 
 AIIE_NIX_SRCS := $(addprefix $(AIIE_P),nix/nix-filemanager.cpp nix/nix-clock.cpp nix/nix-prefs.cpp)
 
+# The IIgs, for builds that link it along with AIIE_CORE_SRCS.
+# iigs/gsglobals.cpp isn't here because it replaces globals.cpp in the
+# tests that build the IIgs without the //e.
+AIIE_GS_SRCS := $(addprefix $(AIIE_P),cpu816.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp \
+                  iigs/disk35.cpp iigs/disk525.cpp iigs/gsrtc.cpp iigs/doc5503.cpp \
+                  iigs/gsdisplay.cpp iigs/gsbiosmachine.cpp)
+
 AIIE_DISK_OBJS := $(addsuffix .o,$(basename $(AIIE_DISK_SRCS)))
 AIIE_CORE_OBJS := $(addsuffix .o,$(basename $(AIIE_CORE_SRCS)))
 AIIE_NIX_OBJS := $(addsuffix .o,$(basename $(AIIE_NIX_SRCS)))
+AIIE_GS_OBJS := $(addsuffix .o,$(basename $(AIIE_GS_SRCS)))
 
 AIIE_CFLAGS := -I$(AIIE_DIR) -I$(AIIE_P)apple -I$(AIIE_P)nix -I$(AIIE_P)sdl $(WOZCORE_CFLAGS)
