@@ -48,7 +48,7 @@ class AppleVM : public VM, public BIOSMachine {
   // the hard drive card's.
   virtual const char *machineName() { return "//e"; }
   virtual uint8_t machineType() { return MACHINE_IIE; }
-  virtual bool hasFeature(uint8_t f) { return true; }
+  virtual bool hasFeature(uint8_t f) { return f != BIOS_CONTROLPANEL; }
   virtual uint8_t driveCount() { return 4; }
   virtual const char *driveLabel(uint8_t d);
   virtual bool isHardDrive(uint8_t d) { return d >= 2; }
