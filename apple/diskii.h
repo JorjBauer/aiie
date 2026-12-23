@@ -33,6 +33,7 @@ class DiskII : public Slot {
 
   void insertDisk(int8_t driveNum, const char *filename, bool drawIt = true);
   void ejectDisk(int8_t driveNum);
+  void flushAll();
 
   const char *DiskName(int8_t num);
 

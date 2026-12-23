@@ -9,15 +9,15 @@
 
 // How much the roll grows each time it runs out of room: two pages, so a long
 // print job reallocates rarely.
-#define GROW_ROWS (HEIGHT * 2)
+#define GROW_ROWS (PAGE_ROWS * 2)
 
-// Memory guard. The roll is 1 byte/pixel, so a page is WIDTH*HEIGHT = 768 KB;
-// 100 pages ~ 77 MB. When the roll reaches MAX_PAGES the printer halts (pausing
+// Memory guard. The roll is 1 byte/pixel, so a page is WIDTH*PAGE_ROWS = 1.5 MB;
+// 100 pages ~ 152 MB. When the roll reaches MAX_PAGES the printer halts (pausing
 // the VM) and asks to be saved/cleared. One extra page of slack is allocated so
 // the line in flight when the cap is hit is never clipped.
 #define MAX_PAGES  100
-#define LIMIT_ROWS ((uint32_t)MAX_PAGES * HEIGHT)
-#define CAP_ROWS   ((uint32_t)(MAX_PAGES + 1) * HEIGHT)
+#define LIMIT_ROWS ((uint32_t)MAX_PAGES * PAGE_ROWS)
+#define CAP_ROWS   ((uint32_t)(MAX_PAGES + 1) * PAGE_ROWS)
 
 // Stamp one glyph from the built-in 8x8 font into the ARGB viewport at (px,py),
 // magnified by `scale`. Used only to draw the halt prompt over the printout.
@@ -46,17 +46,17 @@ static void stampText(uint32_t *buf, uint32_t vw, int px, int py, const char *s,
 }
 
 // --- fanfold greenbar paper ------------------------------------------------
-// Geometry in printer dots: 120 dpi across, 72 dpi down (216/3, see fx80.cpp).
+// Geometry in printer dots: 120 dpi across, 144 dpi down.
 // The bars are 1/2" tall and the sprocket holes are on 1/2" centers, so a hole
 // sits beside the middle of every bar. A hole is 5/32" across.
-#define BAR_ROWS   36                 // 1/2" at 72 dpi
-// A text line at 6 lpi is 12 rows: 9 of dots, then a 3-row gap (rows 9..11).
-// Bars start at the page top, so an edge every 36 rows would sit exactly on
-// the top of every third line; pulling the bars up 2 rows puts each edge on
-// the middle row of a gap instead, floating between lines.
-#define BAR_OFFSET 2
+#define BAR_ROWS   72                 // 1/2" at 144 dpi
+// A text line at 6 lpi is 24 rows: 18 of dots, then a 6-row gap (rows 18..23).
+// Bars start at the page top, so an edge every 72 rows would sit exactly on
+// the top of every third line; pulling the bars up 4 rows puts each edge in
+// the middle of a gap instead, floating between lines.
+#define BAR_OFFSET 4
 #define HOLE_RX    9                  // half of 5/32" at 120 dpi
-#define HOLE_RY    6                  // half of 5/32" at 72 dpi
+#define HOLE_RY    11                 // half of 5/32" at 144 dpi
 #define PAPER_WHITE 0xFFFCFCF8u       // plain paper, very slightly warm
 #define PAPER_GREEN 0xFFCFE8CFu       // the green bar
 #define PAPER_RULE  0xFFA8D0A8u       // the darker rule along a bar's edges
@@ -67,7 +67,7 @@ static void stampText(uint32_t *buf, uint32_t vw, int px, int py, const char *s,
 // Paint one viewport row of greenbar stock (no ink yet), vw pixels wide.
 static void paintGreenbarRow(uint32_t *dst, uint32_t vw, uint32_t row)
 {
-  uint32_t pr = row % HEIGHT;                 // row within its page
+  uint32_t pr = row % PAGE_ROWS;              // row within its page
   uint32_t br = pr + BAR_OFFSET;              // row within the shifted bars
   uint32_t inBar = br % BAR_ROWS;
   bool green = ((br / BAR_ROWS) & 1) == 0;    // first bar on a page is green
@@ -79,7 +79,7 @@ static void paintGreenbarRow(uint32_t *dst, uint32_t vw, uint32_t row)
     dst[x] = (x < MARGIN || x >= vw - MARGIN) ? PAPER_WHITE : paper;
 
   // Vertical perforations between the strips and the page: dashed.
-  if ((pr & 4) == 0) {
+  if ((pr & 8) == 0) {
     dst[MARGIN - 1] = PERF_COLOR;
     dst[vw - MARGIN] = PERF_COLOR;
   }
@@ -113,6 +113,7 @@ SDLPrinter::SDLPrinter()
   saveToastMsg[0] = 0;
   ypos = 0;
   contentRows = 0;
+  hasColor = false;
   allocRows = 0;
   scrollY = 0;
   follow = true;
@@ -160,6 +161,24 @@ void SDLPrinter::ensureRows(uint32_t need)
   allocRows = newRows;
 }
 
+static uint32_t inkOnPaper(uint8_t ink, uint32_t paper)
+{
+  if (ink & PhysicalPrinter::INK_BLACK)
+    return 0xFF000000u;
+  static const uint8_t filter[3][3] = {
+    { 255, 230, 40 },    // yellow
+    { 230, 40, 140 },    // magenta
+    { 40, 160, 230 } };  // cyan
+  uint32_t r = (paper >> 16) & 0xFF, g = (paper >> 8) & 0xFF, b = paper & 0xFF;
+  for (int i = 0; i < 3; i++)
+    if (ink & (PhysicalPrinter::INK_YELLOW << i)) {
+      r = r * filter[i][0] / 255;
+      g = g * filter[i][1] / 255;
+      b = b * filter[i][2] / 255;
+    }
+  return 0xFF000000u | (r << 16) | (g << 8) | b;
+}
+
 // Compose one roll row for display or saving: the paper stock, then the ink
 // on top. Plain paper is white edge to edge; greenbar adds the sprocket strips
 // on either side of the printable area.
@@ -176,7 +195,7 @@ void SDLPrinter::renderRow(uint32_t row, uint32_t *dst)
   if (row < contentRows && _bitmap) {
     const uint8_t *b = &_bitmap[(size_t)row * WIDTH];
     for (uint32_t x = 0; x < WIDTH; x++)
-      if (b[x]) dst[x0 + x] = 0xFF000000u;
+      if (b[x]) dst[x0 + x] = inkOnPaper(b[x], dst[x0 + x]);
   }
 }
 
@@ -233,7 +252,7 @@ void SDLPrinter::update()
 
   // Scrollbar + page indicator, so a multi-page roll is obviously navigable and
   // page 1 doesn't just look "cleared" when the view follows to the newest page.
-  uint32_t totalPages = (contentRows + HEIGHT - 1) / HEIGHT;
+  uint32_t totalPages = (contentRows + PAGE_ROWS - 1) / PAGE_ROWS;
   if (totalPages < 1) totalPages = 1;
   if (contentRows > HEIGHT) {
     const int bxL = (int)vw - 11, bxR = (int)vw - 3;
@@ -248,7 +267,7 @@ void SDLPrinter::update()
         _viewPixels[(size_t)y * vw + x] = 0xFF8A909Cu; // thumb
   }
   {
-    uint32_t curPage = (scrollY + HEIGHT / 2) / HEIGHT + 1;
+    uint32_t curPage = (scrollY + HEIGHT / 2) / PAGE_ROWS + 1;
     if (curPage > totalPages) curPage = totalPages;
     char lbl[40];
     snprintf(lbl, sizeof(lbl), "PAGE %u/%u", (unsigned)curPage, (unsigned)totalPages);
@@ -309,30 +328,34 @@ void SDLPrinter::update()
   SDL_RenderPresent(renderer);
 }
 
-void SDLPrinter::addLine(uint8_t *rowOfBits)
+// Draw 'rows' rows of 960 dots onto the roll at the print head, each one
+// 'tall' roll rows high
+void SDLPrinter::drawRows(const uint8_t *rowOfBits, int rows, int tall, uint8_t ink)
 {
   SDL_LockMutex(printerMutex);
-  ensureRows(ypos + 9);
+  ensureRows(ypos + rows * tall);
 
-  for (int yoff = 0; yoff < 9; yoff++) {
+  for (int yoff = 0; yoff < rows * tall; yoff++) {
     uint32_t row = ypos + yoff;
     if (row >= allocRows)
       break; // out of memory: stop rather than overrun
     // 960 pixels == 120 bytes -- FIXME
     for (int i = 0; i < (NATIVEWIDTH / 8); i++) {
-      uint8_t bv = rowOfBits[yoff * 120 + i];
+      uint8_t bv = rowOfBits[(yoff / tall) * 120 + i];
       for (int xoff = 0; xoff < 8; xoff++) {
         // scale X from "actual FX80" coordinates to "real printer" coordinates
         uint16_t actualX = (uint16_t)(((float)(i * 8 + xoff) * (float)WIDTH) / (float)NATIVEWIDTH);
-        uint8_t pixelColor = (bv & (1 << (7 - xoff))) ? 0xFF : 0x00;
+        uint8_t pixelColor = (bv & (1 << (7 - xoff))) ? ink : 0x00;
         // OR so we preserve pixels already drawn (scaling & overstrike).
         _bitmap[actualX + (size_t)row * WIDTH] |= pixelColor;
       }
     }
   }
 
-  if (ypos + 9 > contentRows)
-    contentRows = ypos + 9;
+  if (ink != INK_BLACK)
+    hasColor = true;
+  if (ypos + rows * tall > contentRows)
+    contentRows = ypos + rows * tall;
   if (!halted && contentRows >= LIMIT_ROWS)
     halted = true;
 
@@ -340,17 +363,45 @@ void SDLPrinter::addLine(uint8_t *rowOfBits)
   SDL_UnlockMutex(printerMutex);
 }
 
+void SDLPrinter::addLine(uint8_t *rowOfBits)
+{
+  drawRows(rowOfBits, 9, 2, INK_BLACK);
+}
+
+void SDLPrinter::addLine144(uint8_t *rows18)
+{
+  drawRows(rows18, 18, 1, INK_BLACK);
+}
+
+void SDLPrinter::addLine144Ink(uint8_t *rows18, uint8_t ink)
+{
+  drawRows(rows18, 18, 1, ink);
+}
+
 void SDLPrinter::moveDownPixels(uint8_t p)
+{
+  moveDown144((uint16_t)p * 2);
+}
+
+void SDLPrinter::moveDown144(uint16_t n)
 {
   SDL_LockMutex(printerMutex);
   // Advance down the roll. Form feeds simply move the head further, leaving the
   // blank gap between pages -- the roll grows instead of being cleared.
-  ypos += p;
-  ensureRows(ypos + 9);
+  ypos += n;
+  ensureRows(ypos + 18);
   if (ypos > contentRows)
     contentRows = ypos;
   if (!halted && contentRows >= LIMIT_ROWS)
     halted = true;
+  isDirty = true;
+  SDL_UnlockMutex(printerMutex);
+}
+
+void SDLPrinter::moveUp144(uint16_t n)
+{
+  SDL_LockMutex(printerMutex);
+  ypos = (ypos > n) ? ypos - n : 0;
   isDirty = true;
   SDL_UnlockMutex(printerMutex);
 }
@@ -360,6 +411,7 @@ void SDLPrinter::clear()
   SDL_LockMutex(printerMutex);
   if (_bitmap && allocRows)
     memset(_bitmap, 0, (size_t)WIDTH * allocRows);
+  hasColor = false;
   ypos = 0;
   contentRows = 0;
   scrollY = 0;
@@ -438,7 +490,8 @@ static void pngChunk(FILE *f, const char *type, const uint8_t *data, uint32_t le
 void SDLPrinter::writePngPage(const char *path, uint32_t startRow, uint32_t nrows)
 {
   const uint32_t vw = viewWidth();
-  const int bpp = greenbar ? 3 : 1;
+  const bool rgb = greenbar || hasColor;
+  const int bpp = rgb ? 3 : 1;
   const size_t stride = (size_t)vw * bpp + 1;   // filter byte + row
   const size_t rawLen = stride * nrows;
   uint8_t *raw = (uint8_t *)malloc(rawLen);
@@ -450,7 +503,7 @@ void SDLPrinter::writePngPage(const char *path, uint32_t startRow, uint32_t nrow
     uint8_t *r = raw + (size_t)y * stride;
     r[0] = 0; // filter: none
     renderRow(startRow + y, line);
-    if (greenbar) {
+    if (rgb) {
       for (uint32_t x = 0; x < vw; x++) {
         r[1 + x * 3] = (uint8_t)(line[x] >> 16);
         r[2 + x * 3] = (uint8_t)(line[x] >> 8);
@@ -480,7 +533,7 @@ void SDLPrinter::writePngPage(const char *path, uint32_t startRow, uint32_t nrow
   pngPut32(ihdr + 0, vw);
   pngPut32(ihdr + 4, nrows);
   ihdr[8] = 8;  // bit depth
-  ihdr[9] = greenbar ? 2 : 0;  // color type: RGB for greenbar, grayscale for plain
+  ihdr[9] = rgb ? 2 : 0;  // color type: RGB for greenbar or color ink, grayscale for plain
   ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0; // deflate / filter / no interlace
   pngChunk(f, "IHDR", ihdr, 13);
   pngChunk(f, "IDAT", comp, (uint32_t)compLen);
@@ -510,19 +563,19 @@ static uint32_t nextFreeBase(uint32_t count)
   }
 }
 
-// Save the roll as discrete, page-sized PNGs -- one file per HEIGHT-tall page --
+// Save the roll as discrete, page-sized PNGs (one file per PAGE_ROWS-tall page)
 // into the next free page-N.png slots, so re-saving never overwrites earlier
 // output. A printout is mostly white paper, so each deflated grayscale page is tiny.
 void SDLPrinter::savePng()
 {
-  uint32_t pages = (contentRows + HEIGHT - 1) / HEIGHT;
+  uint32_t pages = (contentRows + PAGE_ROWS - 1) / PAGE_ROWS;
   if (pages < 1) pages = 1;   // always emit at least one (possibly blank) page
 
   uint32_t base = nextFreeBase(pages);
   char path[255];
   for (uint32_t p = 0; p < pages; p++) {
     snprintf(path, sizeof(path), "page-%u.png", base + p);
-    writePngPage(path, p * HEIGHT, HEIGHT);
+    writePngPage(path, p * PAGE_ROWS, PAGE_ROWS);
   }
   printf("Saved printer roll: %u page%s (page-%u.png .. page-%u.png)\n",
          pages, pages == 1 ? "" : "s", base, base + pages - 1);

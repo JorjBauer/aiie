@@ -1,7 +1,10 @@
 #ifndef _NIX_PREFSSTORE_H
 #define _NIX_PREFSSTORE_H
 
+#include <string>
+
 #include "prefsstore.h"
+#include "iigs/gsprefs.h"
 
 class NixPrefs : public PrefsStore {
  public:
@@ -21,6 +24,13 @@ class NixPrefs : public PrefsStore {
 
   virtual bool readPrefs(prefs_t *readTo);
   virtual bool writePrefs(prefs_t *newPrefs);
+
+  static bool readGSPrefs(gsprefs_t *readTo);
+  static bool writeGSPrefs(gsprefs_t *newPrefs);
+
+  // The prefs file's path with this on the end. The IIgs's settings
+  // and battery RAM go next to the //e's.
+  static std::string path(const char *suffix);
   
  private:
   char *prefsFilePath;

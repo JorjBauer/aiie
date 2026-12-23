@@ -296,7 +296,7 @@ uint8_t DiskII::readSwitches(uint8_t s)
     q6 = false;
     readWriteLatch = readOrWriteByte(true);
     // The LSS auto-clears the data register at state C (A0-CLR) or
-    // state F (E0-CLR) on its own timing — no need to force a reset
+    // state F (E0-CLR) on its own timing - no need to force a reset
     // here. Doing so would leave lssState out of sync with what real
     // hardware would be in at this point.
     break;
@@ -495,7 +495,7 @@ bool DiskII::isWriteProtected()
 // pulse transitions state 2 (QA WAIT) to state 0 via 08-NOP, then
 // "3 CP NOP" walks states 0, 1, 3 using col 3 (SHIFT, QA, NO RP).
 // That requires row 0, col 3 = 0x18 so state 0 advances to state 1
-// rather than looping back — this is the DOS 3.3 change from DOS
+// rather than looping back - this is the DOS 3.3 change from DOS
 // 3.2's 0x08 that makes tight-packed bytes eventually CLR at state
 // C. Get that one cell wrong and the whole read sequence deadlocks
 // on the first complete byte.
@@ -521,7 +521,7 @@ static const uint8_t lssReadRom[16][8] = {
 void DiskII::tickLSS()
 {
   // Full LSS simulation per UTA2E Chapter 9. The sequencer ROM is
-  // clocked at ~2 MHz — eight LSS clocks per WOZ bit (which is 4 µs
+  // clocked at ~2 MHz - eight LSS clocks per WOZ bit (which is 4 µs
   // wide). Within a bit, a '1' produces a read pulse on the first
   // LSS clock and no pulse on the remaining seven; a '0' has no
   // pulse at all. Each clock looks up (state, Q6, QA, RP) in the
@@ -535,7 +535,7 @@ void DiskII::tickLSS()
       diskIsSpinningUntil[selectedDisk] < g_cpu->cycles) return;
 
   // When the head is on an unmapped half-track (TMAP 0xFF), we bail
-  // out of the LSS loop — and crucially, we do NOT advance
+  // out of the LSS loop - and crucially, we do NOT advance
   // deliveredDiskBits. That way, when the head lands on a real track
   // and tickLSS resumes, calcExpectedBits returns a backlog equal to
   // the transit time's worth of bits, which tickLSS then consumes on
@@ -619,7 +619,7 @@ int64_t DiskII::calcExpectedBits()
   int64_t cyclesPassed = g_cpu->cycles - driveSpinupCycles[selectedDisk];
   // CPU cycles per disk bit. 4.0 makes DOS 3.3's standard cadences
   // (40-cycle sync loops, 32-cycle data loops) divide exactly, so
-  // writes don't accumulate rounding drift — every 32-cycle byte
+  // writes don't accumulate rounding drift - every 32-cycle byte
   // write produces exactly 8 bits on the track, every 40-cycle sync
   // byte produces 10 bits (8 ONE-bits + 2 timing ZEROs), matching
   // the bit patterns RWTS expects to read back.
@@ -707,6 +707,16 @@ void DiskII::insertDisk(int8_t driveNum, const char *filename, bool drawIt)
 
   if (drawIt)
     g_ui->drawOnOffUIElement(UIeDisk1_state + driveNum, false);
+}
+
+void DiskII::flushAll()
+{
+  for (int i = 0; i < 2; i++) {
+    if (disk[i]) {
+      disk[i]->flush();
+      flushAt[i] = 0;
+    }
+  }
 }
 
 void DiskII::ejectDisk(int8_t driveNum)
@@ -814,7 +824,7 @@ uint8_t DiskII::readOrWriteByte(bool allowOvershoot)
   // tickLSS() has run the LSS state machine up to the current cycle;
   // sequencer already holds what real hardware would have on the data
   // bus. The allowOvershoot parameter is vestigial (retained for the
-  // interface) — the LSS's natural byte-flag hold-and-clear replaces
+  // interface) - the LSS's natural byte-flag hold-and-clear replaces
   // the old overshoot cheat.
   (void)allowOvershoot;
   return sequencer;

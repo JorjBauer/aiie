@@ -137,6 +137,12 @@ public:
   virtual void loadExtendedRom(uint8_t *p, uint16_t) { memset(p, MARK, 256); }
 };
 
+// A card with a slot ROM and no $C800 ROM
+class PlainCard : public FakeCard {
+public:
+  virtual bool hasExtendedRom() { return false; }
+};
+
 static uint8_t internalC800;
 
 static void expect(const char *what, bool wantCard)
@@ -272,6 +278,25 @@ int main(int argc, char **argv)
     expect("and the restored card latch shows after one $CFFF", true);
     mmu->read(0xCFFF);
   }
+
+  // A card in any slot can have a $C800 ROM (the Super Serial Card's
+  // could be anywhere but slot 3). This one is installed after the reset,
+  // the way the BIOS moves cards, so setSlot has to load its ROM.
+  printf("a $C800 ROM outside slot 4\n");
+  mmu->setSlot(4, NULL);
+  mmu->clearSlotRom(4);
+  mmu->setSlot(2, new FakeCard());
+  mmu->setSlot(5, new PlainCard());
+  mmu->read(0xC200);
+  expect("slot 2 latched by a read of $C200", true);
+  mmu->read(0xCFFF);
+  expect("and $CFFF clears it", false);
+  mmu->read(0xC500);
+  expect("a latched card with no $C800 ROM doesn't show slot 2's", false);
+  mmu->read(0xCFFF);
+  mmu->read(0xC400);
+  expect("an empty slot 4 doesn't show slot 2's", false);
+  mmu->read(0xCFFF);
 
   if (failures) {
     printf("%d failure%s\n", failures, failures == 1 ? "" : "s");

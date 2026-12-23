@@ -11,8 +11,8 @@
 // The two immediates in the ROM's output hook that hold the slot: "ldx #$Cn"
 // at $Cn06 and "ldy #$n0" at $Cn08. The source pins them with .assert, and
 // loadROM checks the opcodes before touching anything.
-#define PARROM_LDX_SLOT 0x06
-#define PARROM_LDY_SLOT 0x08
+#define PARROM_LDX_SLOT 0x08
+#define PARROM_LDY_SLOT 0x0A
 
 #ifdef TEENSYDUINO
 #include "teensy-println.h"
@@ -21,6 +21,7 @@
 ParallelCard::ParallelCard()
 {
   fx80 = new Fx80();
+  slot = 0;
 }
 
 ParallelCard::~ParallelCard()
@@ -77,6 +78,7 @@ void ParallelCard::loadROM(uint8_t *toWhere)
 #endif
     return;
   }
-  toWhere[PARROM_LDX_SLOT + 1] = 0xC0 + g_slotParallel;
-  toWhere[PARROM_LDY_SLOT + 1] = g_slotParallel << 4;
+  uint8_t n = slot ? slot : g_slotParallel;
+  toWhere[PARROM_LDX_SLOT + 1] = 0xC0 + n;
+  toWhere[PARROM_LDY_SLOT + 1] = n << 4;
 }

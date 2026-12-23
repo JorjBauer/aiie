@@ -30,6 +30,12 @@
 
 #include "globals.h"
 #include "wozhost-aiie.h"
+#include "biosmachine.h"
+#ifndef __EMSCRIPTEN__
+#include <vector>
+#include <fcntl.h>
+#include "aiie-gs.h"
+#endif
 
 #include "timeutil.h"
 
@@ -149,6 +155,68 @@ volatile bool cpuClockInitialized = false;
 void doDebugging();
 void readPrefs();
 void writePrefs();
+
+uint8_t g_runMachine = MACHINE_IIE;
+
+#ifndef __EMSCRIPTEN__
+static const char *selfPath = NULL;
+static const char *instPrefs = NULL;
+static const char *instPort = NULL;
+static const char *instTitle = NULL;
+static bool restarting = false;
+
+void saveMachineChoice(uint8_t machine)
+{
+  NixPrefs np;
+  prefs_t p;
+  // With no //e prefs file yet, there's nothing to put it in, and the
+  // next start is the //e
+  if (np.readPrefs(&p) && p.machine != machine) {
+    p.machine = machine;
+    p.version = PREFSVERSION;
+    np.writePrefs(&p);
+  }
+}
+
+// Registered with atexit() before anything else, so it runs after
+// every other exit handler has saved its machine's settings and disks
+static void restartIfAsked()
+{
+  if (!restarting)
+    return;
+  SDL_Quit();
+  fflush(stdout);
+  fflush(stderr);
+  // The new process would inherit the debug socket's listener, the
+  // Uthernet's forwarded ports, and the open disk images. A bound port
+  // stays bound, and the new one can't listen on it. We mark them
+  // close-on-exec instead of closing them: closing the listener wakes
+  // its thread, which exits the process when accept() fails.
+  for (int fd = 3; fd < getdtablesize(); fd++)
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+
+  const char *args[10];
+  int n = 0;
+  args[n++] = selfPath;
+  args[n++] = (g_runMachine == MACHINE_IIGS) ? "--gs" : "--iie";
+  if (instPrefs) { args[n++] = "--prefs"; args[n++] = instPrefs; }
+  if (instPort) { args[n++] = "-p"; args[n++] = instPort; }
+  if (instTitle) { args[n++] = "-t"; args[n++] = instTitle; }
+  args[n] = NULL;
+  execvp(selfPath, (char * const *)args);
+  perror(selfPath);
+}
+
+class SDLMachineSwitcher : public MachineSwitcher {
+ public:
+  virtual const char *switchTo(uint8_t machine) {
+    g_runMachine = machine;
+    restarting = true;
+    exit(0);
+  }
+};
+static SDLMachineSwitcher machineSwitcher;
+#endif
 
 void sigint_handler(int n)
 {
@@ -281,6 +349,9 @@ static struct timespec runCPU(struct timespec now)
 
   // Check if it's time to run - and if not, return how long it will be until we need to run
   struct timespec diff = tsSubtract(nextInstructionTime, now);
+  // At the fastest speed we never wait... just tell loop() to never sleep
+  if (g_speed >= SPEED_FASTEST)
+    diff.tv_sec = diff.tv_nsec = 0;
   if (diff.tv_sec > 0 || diff.tv_nsec > 0) {
     // The caller can decide to nanosleep(&diff, NULL)
     return diff;
@@ -537,6 +608,76 @@ int main(int argc, char *argv[])
 {
   _init_darwin_shim();
 
+#ifndef __EMSCRIPTEN__
+  // Which machine to run: --gs or --iie, or whichever ran last. The
+  // options that belong to this instance (--prefs, -p, and -t) are
+  // handled here for the IIgs and kept for a restart. The //e parses
+  // its own below.
+  atexit(restartIfAsked);
+  selfPath = argv[0];
+  {
+    bool wantGS = false, wantIIe = false;
+    long gsPort = 12345;
+    static std::vector<char *> gsArgs, iieArgs;
+    gsArgs.push_back(argv[0]);
+    iieArgs.push_back(argv[0]);
+    for (int i = 1; i < argc; i++) {
+      const char *a = argv[i];
+      bool hasArg = i + 1 < argc;
+      if (!strcmp(a, "--gs")) {
+        wantGS = true;
+      } else if (!strcmp(a, "--iie")) {
+        wantIIe = true;
+      } else if (hasArg && !strcmp(a, "--prefs")) {
+        instPrefs = argv[i + 1];
+        NixPrefs::setPath(instPrefs);
+        iieArgs.push_back(argv[i]);
+        iieArgs.push_back(argv[++i]);
+      } else if (hasArg && (!strcmp(a, "-p") || !strcmp(a, "--debug-port"))) {
+        instPort = argv[i + 1];
+        gsPort = strtol(instPort, NULL, 10);
+        iieArgs.push_back(argv[i]);
+        iieArgs.push_back(argv[++i]);
+      } else if (hasArg && (!strcmp(a, "-t") || !strcmp(a, "--title"))) {
+        instTitle = argv[i + 1];
+        iieArgs.push_back(argv[i]);
+        iieArgs.push_back(argv[++i]);
+      } else {
+        gsArgs.push_back(argv[i]);
+        iieArgs.push_back(argv[i]);
+      }
+    }
+    if (wantGS && wantIIe) {
+      fprintf(stderr, "Error: --gs and --iie both given\n");
+      exit(1);
+    }
+    bool runGS = wantGS;
+    // Any other option or file is the //e's (the IIgs's need --gs), so
+    // only a bare command line goes to the machine that ran last
+    if (!wantGS && !wantIIe && gsArgs.size() == 1) {
+      NixPrefs np;
+      prefs_t p;
+      runGS = np.readPrefs(&p) && p.machine == MACHINE_IIGS;
+    }
+    if (runGS) {
+      const char *e = getenv("AIIE_DEBUG_PORT");
+      if (e && !instPort)
+        gsPort = strtol(e, NULL, 10);
+      if (gsPort < 0 || gsPort > 65535) {
+        fprintf(stderr, "Error: '%ld' is not a port number in 0..65535\n", gsPort);
+        exit(1);
+      }
+      g_runMachine = MACHINE_IIGS;
+      gsArgs.push_back(NULL);
+      return runIIgs((int)gsArgs.size() - 1, &gsArgs[0], gsPort, instTitle,
+                     &machineSwitcher);
+    }
+    iieArgs.push_back(NULL);
+    argc = (int)iieArgs.size() - 1;
+    argv = &iieArgs[0];
+  }
+#endif
+
   /* Parse the command line. Flags and positional filenames may be mixed:
    *   -8 / -9         select the 8875 / 9341 display
    *   -hd <image>     connect a hard-drive image (repeat for the 2nd HD drive)
@@ -546,6 +687,9 @@ int main(int argc, char *argv[])
    *   --video7        turn the BIOS Video7 color-text setting on
    *   --greenbar      print on greenbar fanfold paper (G in the printer window toggles it)
    *   --prefs <file>  read and write settings here instead of ~/.aiie
+   **  --gs, --iie     run the IIgs or the //e. With neither, a bare command
+   **                  line runs whichever ran last, and anything else is
+   **                  the //e. The IIgs's own options are in aiie-gs.cpp.
    *   <image>         positional floppy disk image (drive 1, then drive 2)
    * The images are stashed here and actually inserted once the VM exists. */
   const char *floppy[2] = { NULL, NULL };
@@ -627,7 +771,7 @@ int main(int argc, char *argv[])
     }
     else if (argv[i][0] == '-') {
       fprintf(stderr, "Unknown option '%s'\n", argv[i]);
-      fprintf(stderr, "Usage: %s [-8|-9] [-hd <image>] [-hd <image>] [-nohd] [--cycle-beacon] [-p <port>] [-t <title>] [--video7] [--greenbar] [--prefs <file>] [floppy1] [floppy2]\n", argv[0]);
+      fprintf(stderr, "Usage: %s [--gs|--iie] [-8|-9] [-hd <image>] [-hd <image>] [-nohd] [--cycle-beacon] [-p <port>] [-t <title>] [--video7] [--greenbar] [--prefs <file>] [floppy1] [floppy2]\n", argv[0]);
       exit(1);
     }
     else if (numFloppy < 2) {
@@ -665,12 +809,6 @@ int main(int argc, char *argv[])
 
   g_speaker = new SDLSpeaker();
   g_printer = new SDLPrinter();
-#ifdef __EMSCRIPTEN__
-  g_uthernet = NULL;
-#else
-  g_uthernet = new SDLUthernet2();
-#endif
-
   // create the filemanager - the interface to the host file system.
   g_filemanager = new NixFileManager();
   installWozHost();
@@ -698,7 +836,7 @@ int main(int argc, char *argv[])
       // v8+ stores speed in the 16-bit field (needed for >= 128x)
       uint32_t speedSteps = (p.version >= 8) ? p.speed16 : p.speed;
       if (speedSteps < 1) speedSteps = 2; // 1x
-      if (speedSteps > 512) speedSteps = 512; // 256x
+      if (speedSteps > C_FASTEST) speedSteps = C_FASTEST;
       g_speed = speedSteps * (1023000/2);
       if (p.version >= 6) {
         g_slotDiskII = p.slotDiskII;
@@ -733,6 +871,9 @@ int main(int argc, char *argv[])
       if (p.version >= 15 && p.slotSoundSpeech <= 7) {
         g_slotSoundSpeech = p.slotSoundSpeech;
       }
+      if (p.version >= 17 && p.slotSSC <= 7 && p.slotSSC != 3) {
+        g_slotSSC = p.slotSSC;
+      }
     }
   }
 
@@ -742,8 +883,23 @@ int main(int argc, char *argv[])
 #ifdef __EMSCRIPTEN__
   if (!g_ramworksSize) g_ramworksSize = 3; // default RamWorks in the browser
 #endif
-  // Headless speed override for long batch runs: AIIE_SPEED=<steps> (2=1x, 512=256x).
-  if (getenv("AIIE_SPEED")) g_speed = (uint32_t)atoi(getenv("AIIE_SPEED")) * (1023000/2);
+  // Headless speed override for long batch runs: AIIE_SPEED=<steps>
+  if (getenv("AIIE_SPEED")) {
+    uint32_t steps = (uint32_t)atoi(getenv("AIIE_SPEED"));
+    if (steps < 1) steps = 2;
+    if (steps > C_FASTEST) steps = C_FASTEST;
+    g_speed = steps * (1023000/2);
+  }
+
+  // The host side of the network opens its port forwards and sets its
+  // subnet when it's instantiated, so it has to come after the prefs
+  // are read (it used to come first, and always started with the
+  // defaults)
+#ifdef __EMSCRIPTEN__
+  g_uthernet = NULL;
+#else
+  g_uthernet = new SDLUthernet2();
+#endif
 
   // Next create the virtual CPU. This needs the VM's MMU in order to run, but we don't have that yet.
   g_cpu = new Cpu();
@@ -752,6 +908,10 @@ int main(int argc, char *argv[])
   // (The actual Apple VM we've built has them compiled in, though.) It will create its virutal
   // hardware (MMU, video driver, floppy, paddles, whatever).
   g_vm = new AppleVM();
+  bios.setMachine((AppleVM *)g_vm);
+#ifndef __EMSCRIPTEN__
+  bios.setSwitcher(&machineSwitcher);
+#endif
 
   g_keyboard = new SDLKeyboard(g_vm->getKeyboard());
   g_mouse = new SDLMouse();
@@ -843,7 +1003,7 @@ void readPrefs()
     // (needed for >= 128x)
     uint32_t speedSteps = (p.version >= 8) ? p.speed16 : p.speed;
     if (speedSteps < 1) speedSteps = 2; // 1x
-    if (speedSteps > 512) speedSteps = 512; // 256x
+    if (speedSteps > C_FASTEST) speedSteps = C_FASTEST;
     g_speed = speedSteps * (1023000/2);
 
     if (p.version >= 6) {
@@ -878,6 +1038,9 @@ void readPrefs()
     }
     if (p.version >= 15 && p.slotSoundSpeech <= 7) {
       g_slotSoundSpeech = p.slotSoundSpeech;
+    }
+    if (p.version >= 17 && p.slotSSC <= 7 && p.slotSSC != 3) {
+      g_slotSSC = p.slotSSC;
     }
     if (p.disk1[0]) {
       ((AppleVM *)g_vm)->insertDisk(0, p.disk1);
@@ -929,6 +1092,7 @@ void writePrefs()
   p.slotMouse = g_slotMouse;
   p.slotMockingboard = g_slotMockingboard;
   p.slotSoundSpeech = g_slotSoundSpeech;
+  p.slotSSC = g_slotSSC;
   p.slotUthernet = g_slotUthernet;
   strncpy(p.wifiSSID, g_wifiSSID, sizeof(p.wifiSSID)); p.wifiSSID[sizeof(p.wifiSSID)-1]=0;
   strncpy(p.wifiPass, g_wifiPass, sizeof(p.wifiPass)); p.wifiPass[sizeof(p.wifiPass)-1]=0;
@@ -937,6 +1101,7 @@ void writePrefs()
   strncpy(p.natSubnet, g_natSubnet, sizeof(p.natSubnet)); p.natSubnet[sizeof(p.natSubnet)-1]=0;
 
   p.ramworksSize = g_ramworksSize;
+  p.machine = g_runMachine;
   p.video7 = g_video7 ? 1 : 0;
   p.greenbar = ((SDLPrinter *)g_printer)->greenbarEnabled() ? 1 : 0;
 

@@ -19,6 +19,7 @@ class TeensyMouse : public PhysicalMouse {
 private:
   int32_t xpos, ypos;
   bool button;
+  int16_t xFraction, yFraction;   // the joystick's leftover motion, in 16ths
 };
 
 #endif

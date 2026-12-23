@@ -240,13 +240,17 @@ static void runSuite()
 {
   uint8_t slot = g_slotParallel;
 
-  // ---- the slot bytes the loader filled in
-  expectByte("slot byte X", romBase + 0x06, 0xA2);
-  expectByte("slot byte X", romBase + 0x07, 0xC0 + slot);
-  expectByte("slot byte Y", romBase + 0x08, 0xA0);
-  expectByte("slot byte Y", romBase + 0x09, slot << 4);
+  // the ID bytes GS/OS's parallel card driver looks for
+  expectByte("ID byte $Cn05", romBase + 0x05, 0x48);
+  expectByte("ID byte $Cn07", romBase + 0x07, 0x48);
 
-  // ---- PR#n: the first character resets the settings, moves CSW past
+  // the slot bytes the loader filled in
+  expectByte("slot byte X", romBase + 0x08, 0xA2);
+  expectByte("slot byte X", romBase + 0x09, 0xC0 + slot);
+  expectByte("slot byte Y", romBase + 0x0A, 0xA0);
+  expectByte("slot byte Y", romBase + 0x0B, slot << 4);
+
+  // PR#n: the first character resets the settings, moves CSW past
   // the reset, reaches the printer, and is echoed to the screen
   prNum();
   homeCursor();
@@ -263,21 +267,21 @@ static void runSuite()
   expectByte("PR#n: echoed to the screen", 0x0400, 0xC1);
   expectByte("PR#n: cursor advanced", 0x24, 1);
 
-  // ---- a plain line: bytes through, CR gets the automatic LF
+  // a plain line: bytes through, CR gets the automatic LF
   prints("BC\r");
   expectBytes("a line", "\xC2\xC3\x8D\x8A");
   expectByte("column back to 0 after CR", COL, 0);
   expectByte("echo of the line", 0x0401, 0xC2);
   expectByte("echo of the line", 0x0402, 0xC3);
 
-  // ---- control characters go through unchanged and take no column
+  // control characters go through unchanged and take no column
   homeCursor();
   card->clear();
   prints("\x1B" "E\x0F");
   expectBytes("escape and SI", "\x9B\xC5\x8F");
   expectByte("control characters take no column", COL, 1);   // only the E
 
-  // ---- ^I 80N: width 80, echo off, line feed still on; nothing printed
+  // ^I 80N: width 80, echo off, line feed still on; nothing printed
   homeCursor();
   card->clear();
   print(0x09); prints("80N");
@@ -290,11 +294,11 @@ static void runSuite()
   prints("\r");
   expectBytes("CR still gets LF after N", "\x8D\x8A");
 
-  // ---- a width under 40 is ignored
+  // a width under 40 is ignored
   print(0x09); prints("20N");
   expectByte("^I 20N keeps the width", LEN, 80);
 
-  // ---- ^I K: echo on at 40, line feed toggled off
+  // ^I K: echo on at 40, line feed toggled off
   print(0x09); print('K');
   expectByte("^I K: width", LEN, 40);
   expectByte("^I K: echo on, LF off", FLAGS, 0x80);
@@ -305,7 +309,7 @@ static void runSuite()
   print(0x09); print('O');
   expectByte("^I O toggles LF back", FLAGS, 0xC0);
 
-  // ---- ^I 132L: echo and line feed off, width 132
+  // ^I 132L: echo and line feed off, width 132
   print(0x09); prints("132L");
   expectByte("^I 132L: width", LEN, 132);
   expectByte("^I 132L: echo off, LF off", FLAGS, 0x00);
@@ -315,15 +319,14 @@ static void runSuite()
   expectByte("^I 50J: width", LEN, 50);
   expectByte("^I 50J: LF stays off", FLAGS, 0x00);
 
-  // ---- ^I I: everything back to the defaults
+  // ^I I: everything back to the defaults
   print(0x09); print('I');
   expectByte("^I I: width", LEN, 40);
   expectByte("^I I: echo and LF", FLAGS, 0xC0);
   print(0x09); print('M');
   expectByte("^I M: width", LEN, 40);
 
-  // ---- a letter that is no command is swallowed with its ^I, and the
-  // command is over
+  // any invalid command character is swallowed with its ^I
   homeCursor();
   card->clear();
   print(0x09); print('X');
@@ -331,7 +334,7 @@ static void runSuite()
   print('Y');
   expectBytes("after ^I X", "\xD9");
 
-  // ---- the automatic line ending at the width
+  // automatic line ending at the width
   print(0x09); prints("40N");
   card->clear();
   prints("\r");
@@ -346,8 +349,8 @@ static void runSuite()
   expectByte("column 2", COL, 2);
   print(0x09); print('I');
 
-  // ---- with the echo on the width does not apply: the Apple card sends
-  // a long line through untouched (an 80-column listing stays 80 wide)
+  // with the echo on the width does not apply: the Apple card sends
+  // a long line through (an 80-column listing stays 80 wide)
   homeCursor();
   card->clear();
   char sixty[61]; memset(sixty, 'x', 60); sixty[60] = 0;
@@ -355,7 +358,7 @@ static void runSuite()
   char want60[64]; memset(want60, 0xF8, 60); want60[60] = 0;
   expectBytes("echo on: 60 characters, no line ending", want60);
 
-  // ---- CSW not ours: $Cn00 still resets but leaves CSW alone
+  // CSW not ours: $Cn00 still resets but leaves CSW alone
   mmu->write(0x36, 0x1B); mmu->write(0x37, 0xFD);
   homeCursor();
   card->clear();
@@ -364,7 +367,7 @@ static void runSuite()
   expectByte("CSW untouched", 0x36, 0x1B);
   expectByte("but the settings were reset", LEN, 40);
 
-  // ---- cursor synchronization, echo off: the ROM moves CH itself
+  // cursor synchronization, echo off: the ROM moves CH itself
   print(0x09); prints("80N");
   homeCursor();
   card->clear();
@@ -385,7 +388,7 @@ static void runSuite()
   expectByte("echo off: column after the padding", COL, 11);
   expectByte("echo off: CH after the padding", 0x24, 11);
 
-  // ---- cursor synchronization, echo on: COUT1 moves CH, the printer follows
+  // cursor synchronization, echo on: COUT1 moves CH, the printer follows
   print(0x09); print('I');
   prints("\r");
   homeCursor();
@@ -400,7 +403,7 @@ static void runSuite()
   expectByte("echo on: CR", 0x24, 0);
   card->clear();
 
-  // ---- the command character can be changed to another control character
+  // the command character can be changed to another control character
   print(0x09); print(0x01);         // ^I ^A
   expectBytes("^I ^A prints nothing", "");
   expectByte("^I ^A: command character", CMDCH, 0x01);
@@ -416,7 +419,7 @@ static void runSuite()
   print(0x09); print('I');
   expectByte("^I I works again", LEN, 40);
 
-  // ---- a return after the command character is not a command character:
+  // a return after the command character is not a command character:
   // it cancels the command and is printed
   card->clear();
   print(0x09); prints("\r");

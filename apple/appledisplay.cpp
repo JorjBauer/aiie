@@ -3,7 +3,7 @@
 #include "appledisplay.h"
 #include "applemmu.h" // for switch constants
 
-#include "font.h"
+#include "textglyph.h"
 
 /* Four possible Hi-Res color-drawing modes..
    MONOCHROME: show all the pixels, but only in green;
@@ -143,46 +143,7 @@ bool AppleDisplay::deinterlaceHiresAddress(uint16_t address, uint8_t *row, uint1
 // return a pointer to the right glyph, and set *invert appropriately
 const unsigned char *AppleDisplay::xlateChar(uint8_t c, bool *invert)
 {
-  if (c <= 0x3F) {
-    // 0-3f: inverted @ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_ !"#$%&'()*+,-./0123456789:;<=>?
-    // (same w/o mousetext, actually)
-    *invert = true;
-    return &ucase_glyphs[c * 8];
-  } else if (c <= 0x5F) {
-    // 40-5f: normal mousetext
-    // (these are flashing @ABCDEFG..[\]^_ when not in mousetext mode)
-    if ((*switches) & S_ALTCH) {
-      *invert = false;
-      return &mousetext_glyphs[(c - 0x40) * 8];
-    } else {
-      *invert = true;
-      return &ucase_glyphs[(c - 0x40) * 8];
-    }
-  } else if (c <= 0x7F) {
-    // 60-7f: inverted   `abcdefghijklmnopqrstuvwxyz{|}~*
-    // (these are flashing (sp)!"#$%...<=>? when not in mousetext)
-    if ((*switches) & S_ALTCH) {
-      *invert = true;
-      return &lcase_glyphs[(c - 0x60) * 8];
-    } else {
-      *invert = true;
-      return &ucase_glyphs[((c-0x60) + 0x20) * 8];
-    }
-  } else if (c <= 0xBF) {
-    // 80-BF: normal @ABCD... <=>? in both character sets
-    *invert = false;
-    return &ucase_glyphs[(c - 0x80) * 8];
-  } else if (c <= 0xDF) {
-    // C0-DF: normal @ABCD...Z[\]^_ in both character sets
-    *invert = false;
-    return &ucase_glyphs[(c - 0xC0) * 8];
-  } else {
-    // E0-  : normal `abcdef... in both character sets
-    *invert = false;
-    return &lcase_glyphs[(c - 0xE0) * 8];
-  }
-
-  /* NOTREACHED */
+  return appleTextGlyph(c, (*switches) & S_ALTCH, invert);
 }
   
 inline void AppleDisplay::Draw14DoubleHiresPixelsAt(uint16_t addr)

@@ -68,11 +68,15 @@
 #define CMD_WRITE 0x2
 #define CMD_FORMAT 0x3
 
-HD32::HD32(AppleMMU *mmu)
+HD32::HD32(MMU *mmu)
 {
   this->mmu = mmu;
   fd[0] = fd[1] = -1;   // so the Reset() below ejects against "no image", not garbage
   activityUntil[0] = activityUntil[1] = 0;
+  transfers[0] = transfers[1] = 0;
+  unflushed = false;
+  writes = writesAtCheck = 0;
+  nextFlushCheck = 0;
   Reset();
 }
 
@@ -168,6 +172,10 @@ void HD32::Reset()
 
 void HD32::noteActivity(uint8_t drive)
 {
+  transfers[drive]++;
+  // No UI (the IIgs front end), so no light
+  if (!g_ui)
+    return;
   if (!activityUntil[drive])
     g_ui->drawOnOffUIElement(drive ? UIeHD2_activity : UIeHD_activity, true);
   activityUntil[drive] = g_cpu->cycles + HD_ACTIVITY_CYCLES;
@@ -180,6 +188,15 @@ void HD32::maintenance(int64_t cycles)
       activityUntil[d] = 0;
       g_ui->drawOnOffUIElement(d ? UIeHD2_activity : UIeHD_activity, false);
     }
+  }
+  // periodic flushes when idle
+  if (unflushed && cycles >= nextFlushCheck) {
+    if (writes == writesAtCheck) {
+      g_filemanager->flush();
+      unflushed = false;
+    }
+    writesAtCheck = writes;
+    nextFlushCheck = cycles + 2 * 1023000;
   }
 }
 
@@ -454,6 +471,8 @@ bool HD32::writeBlockToSelectedDrive()
     return false;
   }
 
+  writes++;
+  unflushed = true;
   return true;
 }
 

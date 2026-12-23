@@ -1,0 +1,7 @@
+#* The //e: Control-Reset drops to BASIC, and BASIC answers a sum.
+#* (Whatever was running is interrupted, but no disk is changed.)
+status machine=iie
+send R
+screen ^\]  within 15
+send K PRINT 6*7\r
+screen ^ ?42 within 10

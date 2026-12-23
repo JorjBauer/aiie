@@ -48,6 +48,11 @@ void PhysicalDisplay::drawCharacter(uint8_t mode, uint16_t x, uint16_t y, char c
   }
 }
 
+const unsigned char *PhysicalDisplay::glyphFor(char c)
+{
+  return asciiToAppleGlyph(c);
+}
+
 void PhysicalDisplay::drawString(uint8_t mode, uint16_t x, uint16_t y, const char *str)
 {
   int8_t xsize = 8; // width of a char in this font

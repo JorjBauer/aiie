@@ -5,10 +5,9 @@
 #include "bios.h"
 #include "usernet.h"   // unParseSubnet (validate the NAT subnet field)
 
-#include "applevm.h"
+#include "biosmachine.h"
 #include "physicalkeyboard.h"
 #include "physicaldisplay.h"
-#include "cpu.h"
 #include "appledisplay.h"
 #include "font.h"
 
@@ -16,6 +15,7 @@
 #include <Bounce2.h>
 #include "teensy-paddles.h"
 #include "teensy-selfupdate.h"
+#include "teensy-hangwatch.h"
 #include "teensy-fwversion.h"
 #include "protocol.h"   // AIIE_ESP_PROTO_VERSION / AIIE_ESP_FW_* for the ESP fw check
 extern Bounce resetButtonDebouncer;
@@ -52,6 +52,9 @@ enum {
 
 static uint8_t g_scale = 1;
 static uint16_t g_ox = 0, g_oy = 0;
+
+static BIOSMachine *machine = NULL;
+static MachineSwitcher *switcher = NULL;
 
 static void layout()
 {
@@ -155,7 +158,11 @@ static void clear(const char *title)
   g_display->clrScr(c_darkblue);
   rect(0, 0, COLS * CELLW, ROWS * CELLH, C_BLUE);
   bar(0, title);
-  bar(ROWS - 1, " The //e is frozen ");
+  {
+    char buf[COLS + 1];
+    snprintf(buf, sizeof(buf), " The %s is frozen ", machine->machineName());
+    bar(ROWS - 1, buf);
+  }
 }
 
 static void splash(const char *msg)
@@ -190,6 +197,7 @@ enum {
   SCR_ABOUT,
   SCR_BROWSE,
   SCR_NOTICE,
+  SCR_MACHINE,
   SCR_DONE,
 };
 
@@ -200,45 +208,129 @@ enum {
   IT_RESET,
   IT_REBOOT,
   IT_EJECTBOOT,
-  IT_FD0,
-  IT_FD1,
-  IT_HD0,
-  IT_HD1,
+  IT_DRIVE,
   IT_CARDS,
   IT_DISPLAY,
   IT_PADDLES,
   IT_NETWORK,
   IT_VOLUME,
   IT_SPEED,
+  IT_MACHINE,
   IT_ADVANCED,
   IT_ABOUT,
-  NITEMS
 };
 
-static const char * const items[NITEMS] = {
-  "Resume",
-  "Reset the //e (warm)",
-  "Reboot the //e (cold)",
-  "Reboot and eject disks",
-  "Disk drive 1...",
-  "Disk drive 2...",
-  "Hard drive 1...",
-  "Hard drive 2...",
-  "Cards...",
-  "Display...",
-  "Paddles...",
-  "Network...",
-  "Volume",
-  "CPU speed",
-  "Advanced...",
-  "About Aiie",
-};
+// The main menu's rows, which we rebuild each time the BIOS opens in
+// order to dynamically create the menu based on the machine we're
+// running (since BIOS features now differ across different machines).
+#define MAXITEMS 24
+static struct {
+  uint8_t item;    // IT_*
+  uint8_t drive;   // for IT_DRIVE
+  uint8_t row;     // the screen row
+} menu[MAXITEMS];
+static uint8_t nItems = 0;
+static uint8_t helpRow = 0;
 
-#define NGROUPGAPS 3
-#define ITEMGAPS(i) ((uint8_t)(((i) > IT_EJECTBOOT) + ((i) > IT_HD1) + ((i) > IT_SPEED)))
-#define ITEMTOP ((uint8_t)((ROWS - (NITEMS + NGROUPGAPS)) / 2))
-#define ITEMROW(i) ((uint8_t)(ITEMTOP + (i) + ITEMGAPS(i)))
-#define HELPROW ((uint8_t)(ITEMTOP + NITEMS + NGROUPGAPS + 1))
+static uint8_t nGaps;
+static bool wantGap;
+
+static void addItem(uint8_t item, uint8_t drive = 0)
+{
+  if (nItems >= MAXITEMS) return;
+  if (wantGap) {
+    nGaps++;
+    wantGap = false;
+  }
+  menu[nItems].item = item;
+  menu[nItems].drive = drive;
+  menu[nItems].row = (uint8_t)(nItems + nGaps);
+  nItems++;
+}
+
+static void endGroup()
+{
+  if (nItems) wantGap = true;
+}
+
+static void buildMenu()
+{
+  nItems = nGaps = 0;
+  wantGap = false;
+
+  addItem(IT_RESUME);
+  addItem(IT_RESET);
+  addItem(IT_REBOOT);
+  addItem(IT_EJECTBOOT);
+  endGroup();
+
+  for (uint8_t d = 0; d < machine->driveCount(); d++)
+    addItem(IT_DRIVE, d);
+  endGroup();
+
+  if (machine->hasFeature(BIOS_CARDS)) addItem(IT_CARDS);
+  if (machine->hasFeature(BIOS_DISPLAY)) addItem(IT_DISPLAY);
+  if (machine->hasFeature(BIOS_PADDLES)) addItem(IT_PADDLES);
+  if (machine->hasFeature(BIOS_NETWORK)) addItem(IT_NETWORK);
+  addItem(IT_VOLUME);
+  if (machine->hasFeature(BIOS_SPEED)) addItem(IT_SPEED);
+  endGroup();
+
+  if (switcher) addItem(IT_MACHINE);
+
+#ifdef TEENSYDUINO
+  addItem(IT_ADVANCED);
+#else
+  if (machine->hasFeature(BIOS_ADVANCED)) addItem(IT_ADVANCED);
+#endif
+  addItem(IT_ABOUT);
+
+  // Centered, with the help line one blank row below the last item
+  uint8_t height = (uint8_t)(nItems + nGaps);
+  uint8_t top = (uint8_t)((ROWS - height) / 2);
+  // The help line has to stay above the bottom bar, so a long menu
+  // has to move up to give it space
+  if (top + height + 1 > ROWS - 2)
+    top = (uint8_t)(ROWS - 3 - height);
+  for (uint8_t i = 0; i < nItems; i++)
+    menu[i].row = (uint8_t)(menu[i].row + top);
+  helpRow = (uint8_t)(top + height + 1);
+}
+
+// The menu index of an item, or 0 (Resume) if this machine doesn't
+// have that feature
+static uint8_t menuIndex(uint8_t item)
+{
+  for (uint8_t i = 0; i < nItems; i++)
+    if (menu[i].item == item) return i;
+  return 0;
+}
+
+static const char *itemLabel(uint8_t i)
+{
+  static char buf[COLS + 1];
+  switch (menu[i].item) {
+  case IT_RESUME:    return "Resume";
+  case IT_RESET:
+    snprintf(buf, sizeof(buf), "Reset the %s (warm)", machine->machineName());
+    return buf;
+  case IT_REBOOT:
+    snprintf(buf, sizeof(buf), "Reboot the %s (cold)", machine->machineName());
+    return buf;
+  case IT_EJECTBOOT: return "Reboot and eject disks";
+  case IT_DRIVE:     return machine->driveLabel(menu[i].drive);
+  case IT_CARDS:     return machine->hasSlotSettings() ? "Slots..." : "Cards...";
+  case IT_DISPLAY:   return "Display...";
+  case IT_PADDLES:   return "Paddles...";
+  case IT_NETWORK:   return "Network...";
+  case IT_VOLUME:    return "Volume";
+  case IT_SPEED:     return "CPU speed";
+  case IT_MACHINE:   return "Machine";
+  case IT_ADVANCED:  return "Advanced...";
+  case IT_ABOUT:     return "About Aiie";
+  }
+  return "";
+}
 
 #define LCOL 3
 #define VCOL 21
@@ -247,19 +339,19 @@ static const char * const items[NITEMS] = {
 static const struct {
   uint32_t hz;
   const char *name;
+  const char *gsName;
 } speeds[] = {
-  { 1023000 / 2,   "1/2x (511.5 kHz)" },
-  { 1023000,       "1x (1.023 MHz)" },
-  { 1023000 * 2,   "2x (2.046 MHz)" },
-  { 1023000 * 4,   "4x (4.092 MHz)" },
+  { 1023000 / 2,   "1/2x (511.5 kHz)", "1/2x" },
+  { 1023000,       "1x (1.023 MHz)",   "1x" },
+  { 1023000 * 2,   "2x (2.046 MHz)",   "2x" },
+  { 1023000 * 4,   "4x (4.092 MHz)",   "4x" },
   // The Teensy can't sustain more than 4x
 #ifndef TEENSYDUINO
-  { 1023000 * 8,   "8x (8.184 MHz)" },
-  { 1023000 * 16,  "16x (16.37 MHz)" },
-  // Audio is muted at 128x and beyond; the speaker would have to
-  // time-compress 128 seconds of toggles into 1, which is just noise.
-  { 1023000 * 128, "128x (no audio)" },
-  { 1023000 * 256, "256x (no audio)" },
+  { 1023000 * 8,   "8x (8.184 MHz)",   "8x" },
+  { 1023000 * 16,  "16x (16.37 MHz)",  "16x" },
+  // Removed old 128/256x because they were actually unobtainable. Replaced
+  // with "flat out" which doesn't try to pause (and does turn off speaker)
+  { SPEED_FASTEST, "Flat out",         "Flat out" },
 #endif
 };
 #define NSPEEDS ((uint8_t)(sizeof(speeds) / sizeof(speeds[0])))
@@ -268,6 +360,8 @@ static uint8_t speedIndexFor(uint32_t hz)
 {
   for (uint8_t i = 0; i < NSPEEDS; i++)
     if (speeds[i].hz == hz) return i;
+  if (hz > speeds[NSPEEDS - 1].hz)
+    return NSPEEDS - 1;
   // Dunno what happened, but we'll default back to full (normal) speed
   return 1;
 }
@@ -303,8 +397,7 @@ static const char *displayTypeName(uint8_t t)
 
 static void displayChanged()
 {
-  if (g_vm && g_vm->vmdisplay)
-    ((AppleDisplay *)g_vm->vmdisplay)->displayTypeChanged();
+  machine->displayTypeChanged();
 }
 
 static uint8_t savedSlotDiskII;
@@ -314,10 +407,13 @@ static uint8_t savedSlotMouse;
 static uint8_t savedSlotMockingboard;
 static uint8_t savedSlotSoundSpeech;
 static uint8_t savedSlotUthernet;
+static uint8_t savedSlotSSC;
 static uint8_t savedRamworksSize;
 static bool cardsConfigChanged = false;
 
 static bool hdChanged = false;
+
+static void gsSnapshotSlots(BIOSMachine *m);
 
 static void saveCardConfig()
 {
@@ -328,6 +424,7 @@ static void saveCardConfig()
   savedSlotMockingboard = g_slotMockingboard;
   savedSlotSoundSpeech = g_slotSoundSpeech;
   savedSlotUthernet = g_slotUthernet;
+  savedSlotSSC = g_slotSSC;
   savedRamworksSize = g_ramworksSize;
   cardsConfigChanged = false;
 }
@@ -341,23 +438,26 @@ static bool slotsMatchSaved()
           g_slotMockingboard == savedSlotMockingboard &&
           g_slotSoundSpeech == savedSlotSoundSpeech &&
           g_slotUthernet == savedSlotUthernet &&
+          g_slotSSC == savedSlotSSC &&
           g_ramworksSize == savedRamworksSize);
 }
 
-#define NCARDS 7
+#define NCARDS 8
 static const struct {
   const char *name;
   uint8_t *slot;
 } cards[NCARDS] = {
   { "Disk II",          &g_slotDiskII },
-  { "Parallel printer", &g_slotParallel },
+  { "Parallel (FX-80)", &g_slotParallel },
+  { "SSC (ImageWriter)", &g_slotSSC },
   { "Hard disk",        &g_slotHD32 },
   { "Mouse",            &g_slotMouse },
   { "Mockingboard",     &g_slotMockingboard },
   { "Sound/Speech I",   &g_slotSoundSpeech },
   { "Uthernet II",      &g_slotUthernet },
 };
-#define CARD_MOUSE 3
+#define CARD_SSC 2
+#define CARD_MOUSE 4
 #define CARD_RW NCARDS
 #define CARD_DEFAULTS (NCARDS + 1)
 #define NCARDROWS (NCARDS + 2)
@@ -422,7 +522,8 @@ static bool placeCard(int card, uint8_t slot)
   if (!isSelectableSlot(slot)) return false;
   // The mouse has a boot ROM, so in slot 3 it would sit behind the internal
   // 80-column firmware and never be found. Any other slot works.
-  if (card == CARD_MOUSE && slot == 3) return false;
+  // The SSC's ROM is the same.
+  if ((card == CARD_MOUSE || card == CARD_SSC) && slot == 3) return false;
   *var = slot;
   if (slot != 0) resolveSlotConflict(var); // move any card already there
   cardsConfigChanged = !slotsMatchSaved();
@@ -444,7 +545,7 @@ static void stepCard(int card, int dir)
   for (int i = 0; i < NSLOTCHOICES; i++)
     if (kSelectableSlots[i] == cur) { idx = i; break; }
   idx = (idx + dir + NSLOTCHOICES) % NSLOTCHOICES;
-  if (card == CARD_MOUSE && kSelectableSlots[idx] == 3)   // step past slot 3
+  if ((card == CARD_MOUSE || card == CARD_SSC) && kSelectableSlots[idx] == 3)   // step past slot 3
     idx = (idx + dir + NSLOTCHOICES) % NSLOTCHOICES;
   placeCard(card, kSelectableSlots[idx]);
 }
@@ -471,6 +572,7 @@ static void defaultCards()
   g_slotMockingboard = 4;
   g_slotSoundSpeech = 0;
   g_slotUthernet = 0;
+  g_slotSSC = 0;
   g_ramworksSize = 0;
   cardsConfigChanged = !slotsMatchSaved();
 }
@@ -480,23 +582,16 @@ struct _cacheEntry {
 };
 #define BIOSCACHESIZE 2048
 EXTMEM static char cachedPath[255 - BIOS_MAXPATH] = {0};
-EXTMEM static char cachedFilter[16] = {0};
+EXTMEM static char cachedFilter[40] = {0};
 EXTMEM static struct _cacheEntry biosCache[BIOSCACHESIZE];
 static uint16_t numCacheEntries = 0;
 
 EXTMEM static uint16_t visible[BIOSCACHESIZE];
 static uint16_t numVisible = 0;
 
-#define KIND_FD 0
-#define KIND_HD 1
 #define PAGESZ 16
 #define LISTTOP 2
 #define NAMEWIDTH 35
-
-static const char *browseFilter(uint8_t kind)
-{
-  return (kind == KIND_FD) ? "dsk,.po,nib,woz" : "img,hdv,2mg";
-}
 
 static bool isDirEntry(const char *fn)
 {
@@ -544,10 +639,9 @@ const char *staticPathConcat(const char *rootPath, const char *filePath)
 BIOS::BIOS()
 {
   screen = SCR_DONE;
-  mainSel = IT_RESUME;
+  mainSel = 0;
   sel = 0;
   speedIndex = 1;
-  browseKind = KIND_FD;
   browseDrive = 0;
   browseTop = browseSel = 0;
   findText[0] = 0;
@@ -561,6 +655,16 @@ BIOS::~BIOS()
 {
 }
 
+void BIOS::setMachine(BIOSMachine *m)
+{
+  machine = m;
+}
+
+void BIOS::setSwitcher(MachineSwitcher *s)
+{
+  switcher = s;
+}
+
 static void setSpeed(uint8_t idx)
 {
   if (idx >= NSPEEDS) idx = 1;
@@ -569,6 +673,9 @@ static void setSpeed(uint8_t idx)
 
 bool BIOS::loop()
 {
+  if (!machine)
+    return false;
+
   static bool needsInit = true;
   if (needsInit) {
     g_filemanager->getRootPath(rootPath, sizeof(rootPath));
@@ -579,8 +686,9 @@ bool BIOS::loop()
 
   if (screen == SCR_DONE) {
     layout();
+    buildMenu();
     screen = SCR_MAIN;
-    mainSel = IT_RESUME;
+    mainSel = 0;
     sel = 0;
     redraw = true;
     saveCardConfig();
@@ -621,6 +729,7 @@ bool BIOS::loop()
     case SCR_ABOUT:    next = aboutScreen(redraw, key);    break;
     case SCR_BROWSE:   next = browseScreen(redraw, key);   break;
     case SCR_NOTICE:   next = messageScreen(redraw, key);  break;
+    case SCR_MACHINE:  next = machineScreen(redraw, key);  break;
     default:           next = SCR_DONE;                    break;
     }
 
@@ -649,31 +758,28 @@ uint8_t BIOS::leaveBIOS()
 {
   if (cardsConfigChanged) {
     splash("Reconfiguring slots...");
-    ((AppleVM *)g_vm)->reassignSlots();
+    machine->reassignSlots();
     saveCardConfig();
   }
   return SCR_DONE;
 }
 
-static void drawDriveRow(uint8_t item, bool selected)
+static void drawDriveRow(uint8_t i, bool selected)
 {
-  bool hd = (item == IT_HD0 || item == IT_HD1);
-  uint8_t drive = (item == IT_FD1 || item == IT_HD1) ? 1 : 0;
-  bool haveCard = hd ? (g_slotHD32 != 0) : (g_slotDiskII != 0);
-  uint8_t row = ITEMROW(item);
+  uint8_t drive = menu[i].drive;
+  uint8_t row = menu[i].row;
 
-  if (!haveCard) {
+  if (machine->driveMissing(drive)) {
     char buf[24];
-    snprintf(buf, sizeof(buf), "(%s)", items[item]);
+    snprintf(buf, sizeof(buf), "(%s)", itemLabel(i));
     char *dots = strstr(buf, "...");
     if (dots) { dots[0] = ')'; dots[1] = 0; }
     put(row, LCOL, buf, selected ? ST_DIMINV : ST_DIM);
     put(row, VCOL, "no card", ST_DIM);
     return;
   }
-  put(row, LCOL, items[item], selected ? ST_INV : ST_NORMAL);
-  const char *name = hd ? ((AppleVM *)g_vm)->HDName(drive)
-    : ((AppleVM *)g_vm)->DiskName(drive);
+  put(row, LCOL, itemLabel(i), selected ? ST_INV : ST_NORMAL);
+  const char *name = machine->driveImage(drive);
   if (name && name[0])
     // Get the name of the file; strip off the directory
     putName(row, VCOL, baseName(name), VWIDTH, ST_NORMAL);
@@ -693,53 +799,61 @@ void BIOS::drawMain()
     if (n < COLS - 8) put(0, (uint8_t)(COLS - 1 - n), stamp, ST_INV);
   }
 
-  for (uint8_t i = 0; i < NITEMS; i++) {
+  for (uint8_t i = 0; i < nItems; i++) {
     bool selected = (i == mainSel);
-    switch (i) {
+    uint8_t row = menu[i].row;
+    switch (menu[i].item) {
     case IT_RESUME:
       // Resume continues the running VM. That is unsafe once a card slot (or the
       // RamWorks size) has changed under it, because the booted OS still sees the
       // old hardware; so disable Resume until the user resets or reboots.
       if (cardsConfigChanged)
-        put(ITEMROW(i), LCOL, "(Resume)", selected ? ST_DIMINV : ST_DIM);
+        put(row, LCOL, "(Resume)", selected ? ST_DIMINV : ST_DIM);
       else
-        put(ITEMROW(i), LCOL, items[i], selected ? ST_INV : ST_NORMAL);
+        put(row, LCOL, itemLabel(i), selected ? ST_INV : ST_NORMAL);
       break;
-    case IT_FD0: case IT_FD1: case IT_HD0: case IT_HD1:
+    case IT_DRIVE:
       drawDriveRow(i, selected);
       break;
     default:
-      put(ITEMROW(i), LCOL, items[i], selected ? ST_INV : ST_NORMAL);
+      put(row, LCOL, itemLabel(i), selected ? ST_INV : ST_NORMAL);
       break;
     }
   }
 
+  uint8_t volumeRow = menu[menuIndex(IT_VOLUME)].row;
   snprintf(buf, sizeof(buf), "%d", g_volume);
-  put(ITEMROW(IT_VOLUME), VCOL, buf, ST_NORMAL);
+  put(volumeRow, VCOL, buf, ST_NORMAL);
   {
-    uint16_t x = (uint16_t)((VCOL + 3) * CELLW), y = (uint16_t)(ITEMROW(IT_VOLUME) * CELLH + 2);
+    uint16_t x = (uint16_t)((VCOL + 3) * CELLW), y = (uint16_t)(volumeRow * CELLH + 2);
     uint16_t w = 15 * CELLW;
     // draw the volume bar
     frame(x, y, (uint16_t)(w + 2), 6, C_GRAY);
     if (g_volume > 0)
       rect((uint16_t)(x + 1), (uint16_t)(y + 1), (uint16_t)(w * g_volume / 15), 4, C_WHITE);
   }
-  put(ITEMROW(IT_SPEED), VCOL, speeds[speedIndex].name, ST_NORMAL);
+  if (machine->hasFeature(BIOS_SPEED)) {
+    bool gs = machine->machineType() == MACHINE_IIGS;
+    put(menu[menuIndex(IT_SPEED)].row, VCOL,
+        gs ? speeds[speedIndex].gsName : speeds[speedIndex].name, ST_NORMAL);
+  }
+  if (switcher)
+    put(menu[menuIndex(IT_MACHINE)].row, VCOL, machine->machineName(), ST_NORMAL);
 
   // Explain why Resume is greyed out after a card/RamWorks change.
   if (cardsConfigChanged)
-    putCentered(HELPROW, "Cards changed: Reset or Reboot to apply", ST_NORMAL);
+    putCentered(helpRow, "Cards changed: Reset or Reboot to apply", ST_NORMAL);
   else if (hdChanged)
-    putCentered(HELPROW, "Hard drive changed: reboot to use it", ST_NORMAL);
+    putCentered(helpRow, "Hard drive changed: reboot to use it", ST_NORMAL);
   else
-    putCentered(HELPROW, A_UP A_DN " move   " A_LT A_RT " set   Esc resumes", ST_DIM);
+    putCentered(helpRow, A_UP A_DN " move   " A_LT A_RT " set   Esc resumes", ST_DIM);
 
   g_display->flush();
 }
 
 uint8_t BIOS::mainAction(int row)
 {
-  switch (row) {
+  switch (menu[row].item) {
   case IT_RESUME:
     if (cardsConfigChanged) return SCR_MAIN;
     return leaveBIOS();
@@ -757,19 +871,18 @@ uint8_t BIOS::mainAction(int row)
     leaveBIOS();
     ColdReboot();
     return SCR_DONE;
-  case IT_FD0:
-  case IT_FD1:
-    if (!g_slotDiskII)
-      return notice("No Disk II controller.", "Install one under Cards.", SCR_MAIN);
-    openBrowser(KIND_FD, (uint8_t)(row - IT_FD0));
-    return SCR_BROWSE;
-  case IT_HD0:
-  case IT_HD1:
-    if (!g_slotHD32)
-      return notice("No hard drive card.", "Install one under Cards.", SCR_MAIN);
-    openBrowser(KIND_HD, (uint8_t)(row - IT_HD0));
-    return SCR_BROWSE;
-  case IT_CARDS:    return SCR_CARDS;
+  case IT_DRIVE:
+    {
+      const char *missing = machine->driveMissing(menu[row].drive);
+      if (missing)
+        return notice(missing, "Install one under Cards.", SCR_MAIN);
+      openBrowser(menu[row].drive);
+      return SCR_BROWSE;
+    }
+  case IT_CARDS:
+    if (machine->hasSlotSettings())
+      gsSnapshotSlots(machine);
+    return SCR_CARDS;
   case IT_DISPLAY:  return SCR_DISPLAY;
   case IT_PADDLES:  return SCR_PADDLES;
   case IT_NETWORK:  return SCR_NETWORK;
@@ -782,6 +895,8 @@ uint8_t BIOS::mainAction(int row)
     speedIndex = (uint8_t)((speedIndex + 1) % NSPEEDS);
     setSpeed(speedIndex);
     return SCR_MAIN;
+  case IT_MACHINE:
+    return SCR_MACHINE;
   }
   return SCR_MAIN;
 }
@@ -794,35 +909,38 @@ uint8_t BIOS::mainScreen(bool redraw, int key)
   case NOKEY:
     break;
   case PK_UARR:
-    mainSel = (uint8_t)(mainSel ? mainSel - 1 : NITEMS - 1);
+    mainSel = (uint8_t)(mainSel ? mainSel - 1 : nItems - 1);
     paint = true;
     break;
   case PK_DARR:
-    mainSel = (uint8_t)((mainSel + 1) % NITEMS);
+    mainSel = (uint8_t)((mainSel + 1) % nItems);
     paint = true;
     break;
   case PK_LARR:
   case PK_RARR:
     {
       int dir = (key == PK_RARR) ? 1 : -1;
-      if (mainSel == IT_VOLUME) {
+      if (menu[mainSel].item == IT_VOLUME) {
         int v = g_volume + dir;
         if (v < 0) v = 0;
         if (v > 15) v = 15;
         g_volume = (int8_t)v;
-      } else if (mainSel == IT_SPEED) {
+      } else if (menu[mainSel].item == IT_SPEED) {
         int v = speedIndex + dir;
         if (v < 0) v = 0;
         if (v >= NSPEEDS) v = NSPEEDS - 1;
         speedIndex = (uint8_t)v;
         setSpeed(speedIndex);
+      } else if (menu[mainSel].item == IT_MACHINE) {
+        // There are only two, so either arrow changes it
+        return SCR_MACHINE;
       }
       paint = true;
     }
     break;
   case PK_ESC:
     if (cardsConfigChanged) {
-      mainSel = IT_REBOOT;
+      mainSel = menuIndex(IT_REBOOT);
       paint = true;
       break;
     }
@@ -842,9 +960,60 @@ uint8_t BIOS::mainScreen(bool redraw, int key)
   return SCR_MAIN;
 }
 
+// The IIgs's slot settings when the Cards screen opened, so we can
+// tell whether they changed (and thus that the IIgs has to restart)
+static uint8_t gsSlotsAtEntry[8];
+
+static void gsSnapshotSlots(BIOSMachine *m)
+{
+  for (uint8_t slot = 1; slot <= 7; slot++)
+    gsSlotsAtEntry[slot] = m->slotSetting(slot);
+}
+
+static bool gsSlotsChanged(BIOSMachine *m)
+{
+  for (uint8_t slot = 1; slot <= 7; slot++)
+    if (m->slotSetting(slot) != gsSlotsAtEntry[slot])
+      return true;
+  return false;
+}
+
+static void stepMachineCard(BIOSMachine *m, uint8_t c, int dir)
+{
+  int s = m->cardSlot(c);
+  for (int i = 0; i < 8; i++) {
+    s = (s + dir + 8) % 8;
+    if (m->cardSlotAllowed(c, (uint8_t)s)) {
+      m->setCardSlot(c, (uint8_t)s);
+      return;
+    }
+  }
+}
+
 void BIOS::drawCards()
 {
   char buf[24];
+
+  if (machine->hasSlotSettings()) {
+    // The IIgs: each slot is what's in it and its Control Panel setting
+    clear(" SLOTS ");
+    for (uint8_t slot = 1; slot <= 7; slot++) {
+      uint8_t row = (uint8_t)(2 * slot);
+      snprintf(buf, sizeof(buf), "Slot %d", slot);
+      put(row, 1, buf, sel == slot - 1 ? ST_INV : ST_NORMAL);
+      put(row, 8, machine->slotLabel(slot), ST_NORMAL);
+    }
+    const char *help;
+    for (uint8_t l = 0; (help = machine->cardHelp(l)) != NULL; l++)
+      put((uint8_t)(16 + l), 1, help, ST_DIM);
+    put(21, 1, "Up/Down move, L/R or Return change.", ST_DIM);
+    if (gsSlotsChanged(machine))
+      bar(ROWS - 1, " Esc restarts the IIgs ");
+    else
+      bar(ROWS - 1, " A change restarts the IIgs ");
+    g_display->flush();
+    return;
+  }
 
   clear(" CARDS ");
   for (int i = 0; i < NCARDROWS; i++) {
@@ -872,12 +1041,12 @@ void BIOS::drawCards()
       put(row, VCOL, "not installed", ST_DIM);
   }
 
-  put(14, 2, "A digit is the slot; 0 removes it.", ST_DIM);
-  put(15, 2, "On RamWorks it is the size in MB.", ST_DIM);
-  put(16, 2, "Slot 3 suits only the Uthernet.", ST_DIM);
-  put(17, 2, "The mouse takes any other slot.", ST_DIM);
-  put(19, 2, "Up/Down move, L/R or Return set.", ST_DIM);
-  put(20, 2, "Esc returns.", ST_DIM);
+  put(15, 2, "A digit is the slot; 0 removes it.", ST_DIM);
+  put(16, 2, "On RamWorks it is the size in MB.", ST_DIM);
+  put(17, 2, "Slot 3 suits only the Uthernet.", ST_DIM);
+  put(18, 2, "The mouse and SSC take any other slot.", ST_DIM);
+  put(20, 2, "Up/Down move, L/R or Return set.", ST_DIM);
+  put(21, 2, "Esc returns.", ST_DIM);
 
   if (cardsConfigChanged)
     bar(ROWS - 1, " Resume is off until a restart ");
@@ -889,6 +1058,54 @@ void BIOS::drawCards()
 uint8_t BIOS::cardsScreen(bool redraw, int key)
 {
   bool paint = redraw;
+
+  if (machine->hasSlotSettings()) {
+    if (sel >= 7)
+      sel = 0;
+    int dir = 0;
+    switch (key) {
+    case NOKEY:
+      break;
+    case PK_ESC:
+      // The ROM only reads the slot settings on a cold start
+      if (gsSlotsChanged(machine)) {
+        splash("Restarting the IIgs...");
+        leaveBIOS();
+        RebootAsIs();
+        return SCR_DONE;
+      }
+      return SCR_MAIN;
+    case PK_UARR:
+      sel = (uint8_t)(sel ? sel - 1 : 6);
+      paint = true;
+      break;
+    case PK_DARR:
+      sel = (uint8_t)((sel + 1) % 7);
+      paint = true;
+      break;
+    case PK_LARR:
+    case '-':
+      dir = -1;
+      break;
+    case PK_RARR:
+    case PK_RET:
+    case '+': case '=':
+      dir = 1;
+      break;
+    default:
+      break;
+    }
+    if (dir) {
+      uint8_t slot = (uint8_t)(sel + 1);
+      int n = machine->slotChoiceCount(slot);
+      int c = machine->slotChoice(slot);
+      c = (c < 0) ? 0 : (c + dir + n) % n;
+      machine->setSlotChoice(slot, (uint8_t)c);
+      paint = true;
+    }
+    if (paint) drawCards();
+    return SCR_CARDS;
+  }
 
   switch (key) {
   case NOKEY:
@@ -1041,9 +1258,36 @@ uint8_t BIOS::displayScreen(bool redraw, int key)
 #define PADBOX_Y 60
 #define PADBOX_W 101
 
-void BIOS::drawPaddles()
+// Where the paddles' dot is, so we can erase just the dot when it moves
+static uint16_t dotX, dotY;
+static bool dotShown = false;
+
+// The parts that redraw as the paddles move. The analog readings jitter
+// by a count or so all the time, and repainting the whole screen for
+// each change is crazy; the panel's DMA sends the screen while it's
+// half drawn...
+static void drawPaddleValues(uint8_t px, uint8_t py)
 {
   char buf[24];
+  snprintf(buf, sizeof(buf), "X: %3d", px);
+  put(8, LCOL, buf, ST_NORMAL);
+  snprintf(buf, sizeof(buf), "Y: %3d", py);
+  put(9, LCOL, buf, ST_NORMAL);
+
+  if (dotShown)
+    rect(dotX, dotY, 2, 2, C_BLACK);
+  uint16_t cx = PADBOX_X + PADBOX_W / 2, cy = PADBOX_Y + PADBOX_W / 2;
+  rect((uint16_t)(cx - 4), cy, 9, 1, C_GRAY);
+  rect(cx, (uint16_t)(cy - 4), 1, 9, C_GRAY);
+  dotX = (uint16_t)(PADBOX_X + 1 + ((uint32_t)px * (PADBOX_W - 3)) / 255);
+  dotY = (uint16_t)(PADBOX_Y + 1 + ((uint32_t)py * (PADBOX_W - 3)) / 255);
+  rect(dotX, dotY, 2, 2, C_WHITE);
+  dotShown = true;
+  g_display->flush();
+}
+
+void BIOS::drawPaddles()
+{
   uint8_t px = g_paddles->paddle0(), py = g_paddles->paddle1();
 
   clear(" PADDLES ");
@@ -1052,11 +1296,6 @@ void BIOS::drawPaddles()
   put(4, LCOL, "Paddle Y", sel == PD_Y ? ST_INV : ST_NORMAL);
   put(4, 13, g_invertPaddleY ? "inverted" : "normal", ST_NORMAL);
 
-  snprintf(buf, sizeof(buf), "X: %3d", px);
-  put(8, LCOL, buf, ST_NORMAL);
-  snprintf(buf, sizeof(buf), "Y: %3d", py);
-  put(9, LCOL, buf, ST_NORMAL);
-
   put(12, 2, "Move the paddles or", ST_DIM);
   put(13, 2, "the mouse to test.", ST_DIM);
   put(19, 2, "Up/Down move, L/R flip. Esc to return.", ST_DIM);
@@ -1064,27 +1303,21 @@ void BIOS::drawPaddles()
   // Draw the target for the paddle position
   rect(PADBOX_X, PADBOX_Y, PADBOX_W, PADBOX_W, C_BLACK);
   frame(PADBOX_X, PADBOX_Y, PADBOX_W, PADBOX_W, C_WHITE);
-  {
-    uint16_t cx = PADBOX_X + PADBOX_W / 2, cy = PADBOX_Y + PADBOX_W / 2;
-    rect((uint16_t)(cx - 4), cy, 9, 1, C_GRAY);
-    rect(cx, (uint16_t)(cy - 4), 1, 9, C_GRAY);
-    uint16_t dx = (uint16_t)(PADBOX_X + 1 + ((uint32_t)px * (PADBOX_W - 3)) / 255);
-    uint16_t dy = (uint16_t)(PADBOX_Y + 1 + ((uint32_t)py * (PADBOX_W - 3)) / 255);
-    rect(dx, dy, 2, 2, C_WHITE);
-  }
-  g_display->flush();
+  dotShown = false;
+  drawPaddleValues(px, py);
 }
 
 uint8_t BIOS::paddlesScreen(bool redraw, int key)
 {
   static uint8_t lastX = 0, lastY = 0;
   bool paint = redraw;
+  bool moved = false;
 
   uint8_t px = g_paddles->paddle0(), py = g_paddles->paddle1();
   if (px != lastX || py != lastY) {
     lastX = px;
     lastY = py;
-    paint = true;
+    moved = true;
   }
 
   switch (key) {
@@ -1111,7 +1344,10 @@ uint8_t BIOS::paddlesScreen(bool redraw, int key)
     break;
   }
 
-  if (paint) drawPaddles();
+  if (paint)
+    drawPaddles();
+  else if (moved)
+    drawPaddleValues(px, py);
   return SCR_PADDLES;
 }
 
@@ -1166,13 +1402,18 @@ void BIOS::drawNetwork()
 
   // --- the emulated card (both platforms) ---
   put(y, LCOL, "Uthernet II card", sel == F_SLOT ? ST_INV : ST_NORMAL);
-  if (g_slotUthernet) {
-    snprintf(buf, sizeof(buf), "slot %d", g_slotUthernet);
+  int netCard = machine->networkCard();
+  uint8_t netSlot = netCard >= 0 ? machine->cardSlot((uint8_t)netCard) : g_slotUthernet;
+  if (netSlot) {
+    snprintf(buf, sizeof(buf), "slot %d", netSlot);
     put(y, VCOL, buf, ST_NORMAL);
   } else
     put(y, VCOL, "not installed", ST_DIM);
   y++;
-  put(y++, 2, "Type digit to set slot; 0 removes it.", ST_DIM);
+  if (machine->hasSlotSettings())
+    put(y++, 2, "Set its slot on the Slots screen.", ST_DIM);
+  else
+    put(y++, 2, "Type digit to set slot; 0 removes it.", ST_DIM);
   y++;
 
   // --- the virtual LAN the NAT hands the Apple (both platforms) ---
@@ -1332,17 +1573,29 @@ uint8_t BIOS::networkScreen(bool redraw, int key)
   }
 
   // --- per-field key handling ----------------------------------------------
-  if (sel == F_SLOT && key != NOKEY) {
-    // Assign the Uthernet card's slot here (same effect as the Cards menu): a
-    // digit picks a slot directly, +/= steps forward, - steps back, 0 disables.
+  // On the IIgs the slot also sets the Control Panel, so it's set on the
+  // Slots screen, which then has to restart the IIgs
+  if (sel == F_SLOT && key != NOKEY && !machine->hasSlotSettings()) {
+    // Assign the Uthernet card's slot here (same effect as the Cards menu)
     int step = 0;
+    int netCard = machine->networkCard();
     if (key >= '0' && key <= '9') {
-      if (placeCard(NCARDS - 1, (uint8_t)(key - '0'))) paint = true;
+      uint8_t slot = (uint8_t)(key - '0');
+      if (netCard >= 0) {
+        if (machine->cardSlotAllowed((uint8_t)netCard, slot)) {
+          machine->setCardSlot((uint8_t)netCard, slot);
+          paint = true;
+        }
+      } else if (placeCard(NCARDS - 1, slot))
+        paint = true;
     }
     else if (key == PK_RARR || key == '+' || key == '=') step = 1;
     else if (key == PK_LARR || key == '-')               step = -1;
     if (step) {
-      stepCard(NCARDS - 1, step);
+      if (netCard >= 0)
+        stepMachineCard(machine, (uint8_t)netCard, step);
+      else
+        stepCard(NCARDS - 1, step);
       paint = true;
     }
   }
@@ -1420,38 +1673,68 @@ enum {
   AD_DEBUG,
   AD_SUSPEND,
   AD_RESTORE,
-#ifdef TEENSYDUINO
   AD_UPDATEFW,
-#endif
-  NADVANCED
+  AD_MAX
 };
+
+// The bios options this machine has: the Monitor, debug overlay, and
+// snapshots with BIOS_ADVANCED, and the firmware update on the Teensy
+static uint8_t adItems[AD_MAX];
+static uint8_t nAdvanced = 0;
+
+static void buildAdvanced(BIOSMachine *m)
+{
+  nAdvanced = 0;
+  if (m->hasFeature(BIOS_ADVANCED)) {
+    adItems[nAdvanced++] = AD_MONITOR;
+    adItems[nAdvanced++] = AD_DEBUG;
+    adItems[nAdvanced++] = AD_SUSPEND;
+    adItems[nAdvanced++] = AD_RESTORE;
+  }
+#ifdef TEENSYDUINO
+  adItems[nAdvanced++] = AD_UPDATEFW;
+#endif
+}
 
 void BIOS::drawAdvanced()
 {
+  buildAdvanced(machine);
+  if (sel >= nAdvanced)
+    sel = 0;
   clear(" ADVANCED ");
   uint8_t y = 3;
-  put(y, LCOL, "Drop to Monitor", sel == AD_MONITOR ? ST_INV : ST_NORMAL);
-  y++;
-  put(y, LCOL, "Debug overlay", sel == AD_DEBUG ? ST_INV : ST_NORMAL);
-  put(y, VCOL, debugModeName(g_debugMode), ST_NORMAL);
-  y++;
-  put(y, LCOL, "Save a snapshot", sel == AD_SUSPEND ? ST_INV : ST_NORMAL);
-  put(y, VCOL, "to suspend.vm", ST_DIM);
-  y++;
-  put(y, LCOL, "Restore the snapshot", sel == AD_RESTORE ? ST_INV : ST_NORMAL);
-  y++;
-#ifdef TEENSYDUINO
-  put(y, LCOL, "Update firmware", sel == AD_UPDATEFW ? ST_INV : ST_NORMAL);
-  put(y, VCOL, "from /AIIE.HEX", ST_DIM);
-  y++;
-#endif
+  for (uint8_t i = 0; i < nAdvanced; i++, y++) {
+    uint8_t st = (sel == i) ? ST_INV : ST_NORMAL;
+    switch (adItems[i]) {
+    case AD_MONITOR:
+      put(y, LCOL, "Drop to Monitor", st);
+      break;
+    case AD_DEBUG:
+      put(y, LCOL, "Debug overlay", st);
+      put(y, VCOL, debugModeName(g_debugMode), ST_NORMAL);
+      break;
+    case AD_SUSPEND:
+      put(y, LCOL, "Save a snapshot", st);
+      put(y, VCOL, "to suspend.vm", ST_DIM);
+      break;
+    case AD_RESTORE:
+      put(y, LCOL, "Restore the snapshot", st);
+      break;
+    case AD_UPDATEFW:
+      put(y, LCOL, "Update firmware", st);
+      put(y, VCOL, "from /AIIE.HEX", ST_DIM);
+      break;
+    }
+  }
 
-  put(11, 2, "Dropping to Monitor is the //e native", ST_DIM);
-  put(12, 2, "debugger at $FF69, live, no reboot.", ST_DIM);
-  put(14, 2, "Some debugging info can be shown in", ST_DIM);
-  put(15, 2, "the bottom-left corner.  L/R pick.", ST_DIM);
-  put(17, 2, "A snapshot is the whole machine, saved", ST_DIM);
-  put(18, 2, "to disk for restore later.", ST_DIM);
+  if (machine->hasFeature(BIOS_ADVANCED)) {
+    put(11, 2, "Dropping to Monitor is the //e native", ST_DIM);
+    put(12, 2, "debugger at $FF69, live, no reboot.", ST_DIM);
+    put(14, 2, "Some debugging info can be shown in", ST_DIM);
+    put(15, 2, "the bottom-left corner.  L/R pick.", ST_DIM);
+    put(17, 2, "A snapshot is the whole machine, saved", ST_DIM);
+    put(18, 2, "to disk for restore later.", ST_DIM);
+  }
 
   put(21, 2, "Up/Down move, Return select, Esc back", ST_DIM);
   g_display->flush();
@@ -1460,6 +1743,7 @@ void BIOS::drawAdvanced()
 uint8_t BIOS::advancedScreen(bool redraw, int key)
 {
   bool paint = redraw;
+  buildAdvanced(machine);   // the arrows below need nAdvanced
 
   switch (key) {
   case NOKEY:
@@ -1467,25 +1751,25 @@ uint8_t BIOS::advancedScreen(bool redraw, int key)
   case PK_ESC:
     return SCR_MAIN;
   case PK_UARR:
-    sel = (uint8_t)(sel ? sel - 1 : NADVANCED - 1);
+    sel = (uint8_t)(sel ? sel - 1 : nAdvanced - 1);
     paint = true;
     break;
   case PK_DARR:
-    sel = (uint8_t)((sel + 1) % NADVANCED);
+    sel = (uint8_t)((sel + 1) % nAdvanced);
     paint = true;
     break;
   case PK_LARR:
   case PK_RARR:
-    if (sel == AD_DEBUG) {
+    if (sel < nAdvanced && adItems[sel] == AD_DEBUG) {
       g_debugMode = (uint8_t)((g_debugMode + (key == PK_RARR ? 1 : NDEBUGMODES - 1)) % NDEBUGMODES);
       paint = true;
     }
     break;
   case PK_RET:
-    switch (sel) {
+    switch (sel < nAdvanced ? adItems[sel] : AD_MAX) {
     case AD_MONITOR:
       leaveBIOS();
-      ((AppleVM *)g_vm)->Monitor();
+      machine->Monitor();
       return SCR_DONE;
     case AD_DEBUG:
       g_debugMode = (uint8_t)((g_debugMode + 1) % NDEBUGMODES);
@@ -1494,18 +1778,24 @@ uint8_t BIOS::advancedScreen(bool redraw, int key)
     case AD_SUSPEND:
       splash("Saving the machine...");
       // CPU is already suspended, so this is safe...
-      ((AppleVM *)g_vm)->Suspend("suspend.vm");
+      machine->Suspend("suspend.vm");
       paint = true;
       break;
     case AD_RESTORE:
       splash("Restoring the machine...");
-      ((AppleVM *)g_vm)->Resume("suspend.vm");
+      machine->Resume("suspend.vm");
       return SCR_DONE;
 #ifdef TEENSYDUINO
     case AD_UPDATEFW:
       // Reflash from /AIIE.HEX on the SD card. On success this reboots into
       // the new firmware and never returns; on failure (missing/invalid
       // file) it leaves the machine untouched and we redraw the menu.
+      // Since it doesn't come back, the machine saves its disks and
+      // settings first.
+      machine->saveEverything();
+      // The update blocks for longer than the hang watchdog timeout
+      // (-DAIIE_HANG_WATCH builds), so turn it off
+      hangWatchStop();
       teensySelfUpdateFromSD("/AIIE.HEX");
       paint = true;
       break;
@@ -1525,10 +1815,10 @@ uint8_t BIOS::advancedScreen(bool redraw, int key)
 #define ABOUT_W 36
 #define ABOUT_H 18
 
-static const char aboutText[] =
+static const char aboutTemplate[] =
   "                                    "
   "                                    "
-  "  ... an Apple //e emulator         "
+  "  ... an Apple %-21s"
   "      written by                    "
   "        Jorj Bauer <jorj@jorj.org>  "
   "                                    "
@@ -1549,9 +1839,15 @@ uint8_t BIOS::aboutScreen(bool redraw, int key)
   static uint16_t ptr = 0;
   static bool cursorOn = false;
   static uint8_t blink = 0;
-  const size_t len = strlen(aboutText);
+  // The template with the machine's name filled in
+  static char aboutText[sizeof(aboutTemplate) + 8];
+  size_t len = strlen(aboutText);
 
   if (redraw) {
+    char what[24];
+    snprintf(what, sizeof(what), "%s emulator", machine->machineName());
+    snprintf(aboutText, sizeof(aboutText), aboutTemplate, what);
+    len = strlen(aboutText);
     clear(" ABOUT ");
     putCentered(2, "Aiie!", ST_NORMAL);
     for (uint8_t r = 0; r < ABOUT_H; r++)
@@ -1596,7 +1892,7 @@ uint8_t BIOS::aboutScreen(bool redraw, int key)
 // Read a directory, cache all the entries
 void BIOS::cacheDirectory()
 {
-  const char *filter = browseFilter(browseKind);
+  const char *filter = machine->driveFilter(browseDrive);
   // If we've already cached this directory, then just return it
   if (numCacheEntries && !strcmp(cachedPath, rootPath) && !strcmp(cachedFilter, filter))
     return;
@@ -1634,9 +1930,8 @@ void BIOS::refilter()
   browseTop = browseSel = 0;
 }
 
-void BIOS::openBrowser(uint8_t kind, uint8_t drive)
+void BIOS::openBrowser(uint8_t drive)
 {
-  browseKind = kind;
   browseDrive = drive;
   findText[0] = 0;
 #ifndef TEENSYDUINO
@@ -1674,10 +1969,9 @@ void BIOS::stripDirectory()
   refilter();
 }
 
-static bool browseDriveLoaded(uint8_t kind, uint8_t drive)
+static bool browseDriveLoaded(uint8_t drive)
 {
-  const char *name = (kind == KIND_HD) ? ((AppleVM *)g_vm)->HDName(drive)
-    : ((AppleVM *)g_vm)->DiskName(drive);
+  const char *name = machine->driveImage(drive);
   return name && name[0];
 }
 
@@ -1698,10 +1992,10 @@ static int32_t listEntry(uint16_t i, bool ejectRow)
 void BIOS::drawBrowser()
 {
   char buf[BIOS_MAXPATH + 8];
-  bool ejectRow = browseDriveLoaded(browseKind, browseDrive);
+  bool ejectRow = browseDriveLoaded(browseDrive);
   uint16_t count = listCount(ejectRow);
 
-  clear(browseKind == KIND_FD ? " SELECT A DISKETTE " : " SELECT A HARD DISK ");
+  clear(machine->isHardDrive(browseDrive) ? " SELECT A HARD DISK " : " SELECT A DISKETTE ");
 
   {
     size_t n = strlen(rootPath);
@@ -1716,8 +2010,7 @@ void BIOS::drawBrowser()
     bool selected = (idx == browseSel);
     int32_t e = listEntry(idx, ejectRow);
     if (e < 0) {
-      const char *name = (browseKind == KIND_HD) ? ((AppleVM *)g_vm)->HDName(browseDrive)
-        : ((AppleVM *)g_vm)->DiskName(browseDrive);
+      const char *name = machine->driveImage(browseDrive);
       snprintf(buf, sizeof(buf), "Eject %s", baseName(name));
       putName(row, 4, buf, NAMEWIDTH, selected ? ST_INV : ST_NORMAL);
       continue;
@@ -1757,20 +2050,17 @@ void BIOS::drawBrowser()
   g_display->flush();
 }
 
-static void insertImage(uint8_t kind, uint8_t drive, const char *path, const char *fn)
+static bool insertImage(uint8_t drive, const char *path, const char *fn)
 {
-  if (kind == KIND_HD)
-    ((AppleVM *)g_vm)->insertHD(drive, staticPathConcat(path, fn));
-  else
-    // drawIt is false b/c we don't want to draw it immediately; that
-    // would draw over the bios screen
-    ((AppleVM *)g_vm)->insertDisk(drive, staticPathConcat(path, fn), false);
+  // drawIt is false b/c we don't want to draw it immediately; that
+  // would draw over the bios screen
+  return machine->driveInsert(drive, staticPathConcat(path, fn), false);
 }
 
 uint8_t BIOS::browseScreen(bool redraw, int key)
 {
   bool paint = redraw;
-  bool ejectRow = browseDriveLoaded(browseKind, browseDrive);
+  bool ejectRow = browseDriveLoaded(browseDrive);
   uint16_t count = listCount(ejectRow);
 
   switch (key) {
@@ -1818,12 +2108,11 @@ uint8_t BIOS::browseScreen(bool redraw, int key)
       if (!count) break;
       int32_t e = listEntry(browseSel, ejectRow);
       if (e < 0) {
-        if (browseKind == KIND_HD) {
-          ((AppleVM *)g_vm)->ejectHD(browseDrive);
+        machine->driveEject(browseDrive);
+        if (machine->isHardDrive(browseDrive)) {
           hdChanged = true;
-          mainSel = IT_REBOOT;
-        } else
-          ((AppleVM *)g_vm)->ejectDisk(browseDrive);
+          mainSel = menuIndex(IT_REBOOT);
+        }
         return SCR_MAIN;
       }
       const char *fn = biosCache[e].fn;
@@ -1839,10 +2128,11 @@ uint8_t BIOS::browseScreen(bool redraw, int key)
         paint = true;
         break;
       }
-      insertImage(browseKind, browseDrive, rootPath, fn);
-      if (browseKind == KIND_HD) {
+      if (!insertImage(browseDrive, rootPath, fn))
+        return notice("That image can't go in this drive.", NULL, SCR_BROWSE);
+      if (machine->isHardDrive(browseDrive)) {
         hdChanged = true;
-        mainSel = IT_REBOOT;
+        mainSel = menuIndex(IT_REBOOT);
       }
       return SCR_MAIN;
     }
@@ -1866,6 +2156,43 @@ uint8_t BIOS::browseScreen(bool redraw, int key)
 
   if (paint) drawBrowser();
   return SCR_BROWSE;
+}
+
+static uint8_t otherMachine()
+{
+  return machine->machineType() == MACHINE_IIE ? MACHINE_IIGS : MACHINE_IIE;
+}
+
+uint8_t BIOS::machineScreen(bool redraw, int key)
+{
+  uint8_t to = otherMachine();
+  const char *toName = (to == MACHINE_IIGS) ? "IIgs" : "//e";
+
+  if (key == PK_ESC)
+    return SCR_MAIN;
+  if (key == PK_RET)
+    return switchMachine();
+
+  if (redraw) {
+    char buf[COLS + 1];
+    clear(" MACHINE ");
+    snprintf(buf, sizeof(buf), "Restart Aiie as the %s?", toName);
+    put(7, 3, buf, ST_NORMAL);
+    snprintf(buf, sizeof(buf), "The %s's settings and disks are", machine->machineName());
+    put(9, 3, buf, ST_NORMAL);
+    put(10, 3, "saved for when you switch back.", ST_NORMAL);
+    put(21, 2, "Return restarts. Esc returns.", ST_DIM);
+    g_display->flush();
+  }
+  return SCR_MACHINE;
+}
+
+uint8_t BIOS::switchMachine()
+{
+  splash("Restarting...");
+  // switchTo() only returns if it couldn't; if it succeeds, it restarts
+  const char *why = switcher->switchTo(otherMachine());
+  return notice(why ? why : "Couldn't change machines.", NULL, SCR_MAIN);
 }
 
 uint8_t BIOS::notice(const char *a, const char *b, uint8_t back)
@@ -1892,39 +2219,31 @@ uint8_t BIOS::messageScreen(bool redraw, int key)
 
 void BIOS::WarmReset()
 {
-  g_cpu->Reset();
-  g_vm->busReset();
+  machine->warmReset();
 }
 
 void BIOS::RebootAsIs()
 {
-  // g_vm->Reset() will eject disks. We don't want to do that, so we need to
-  // grab the inserted disk names; reset the VM; then restore the disks.
-  char *disk6s1 = strdup(((AppleVM *)g_vm)->DiskName(0) ? ((AppleVM *)g_vm)->DiskName(0) : "");
-  char *disk6s2 = strdup(((AppleVM *)g_vm)->DiskName(1) ? ((AppleVM *)g_vm)->DiskName(1) : "");
-  char *hdd1 = strdup(((AppleVM *)g_vm)->HDName(0) ? ((AppleVM *)g_vm)->HDName(0) : "");
-  char *hdd2 = strdup(((AppleVM *)g_vm)->HDName(1) ? ((AppleVM *)g_vm)->HDName(1) : "");
+  // A cold reboot ejects the disks. We don't want that, so we grab the
+  // names of the disks that are in, reboot, and then put them back.
+  uint8_t n = machine->driveCount();
+  char **names = (char **)calloc(n ? n : 1, sizeof(char *));
+  for (uint8_t d = 0; d < n; d++) {
+    const char *name = machine->driveImage(d);
+    names[d] = strdup(name ? name : "");
+  }
 
-  g_vm->Reset();
-  g_cpu->Reset();
+  machine->coldReboot();
 
-  if (disk6s1[0])
-    ((AppleVM *)g_vm)->insertDisk(0, disk6s1);
-  if (disk6s2[0])
-    ((AppleVM *)g_vm)->insertDisk(1, disk6s2);
-  if (hdd1[0])
-    ((AppleVM *)g_vm)->insertHD(0, hdd1);
-  if (hdd2[0])
-    ((AppleVM *)g_vm)->insertHD(1, hdd2);   // HD32 has drives 0 and 1; 2 was out of bounds
-
-  free(disk6s1);
-  free(disk6s2);
-  free(hdd1);
-  free(hdd2);
+  for (uint8_t d = 0; d < n; d++) {
+    if (names[d][0])
+      machine->driveInsert(d, names[d], true);
+    free(names[d]);
+  }
+  free(names);
 }
 
 void BIOS::ColdReboot()
 {
-  g_vm->Reset();
-  g_cpu->Reset();
+  machine->coldReboot();
 }

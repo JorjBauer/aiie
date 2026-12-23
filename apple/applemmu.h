@@ -86,6 +86,7 @@ class AppleMMU : public MMU {
 
   void setSlot(int8_t slotnum, Slot *peripheral);
   void clearSlotRom(int8_t slotnum);
+  void loadExtendedRom(int8_t slotnum);
 
   // Configure RamWorks-compatible aux expansion. 'megabytes' is the
   // total aux size (0=none/stock, 1, 3, or 16). (Re)allocates the

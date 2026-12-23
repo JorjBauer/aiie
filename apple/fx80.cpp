@@ -6,6 +6,12 @@
 
 #include "globals.h"
 
+#ifdef TEENSYDUINO
+#include <Arduino.h>
+#else
+#define FLASHMEM
+#endif
+
 static const
 uint8_t intlCharsetMap[9][12] = { { '#', '$', '@', '[', '\\', ']', '^', '`', '{', '|', '}', '~' }, // USA
 				  { '#', '$',   0,   5,   15,  16, '^', '`',  30,   2,   1,  22 }, // France
@@ -69,7 +75,7 @@ void Fx80::cancelOneLineExpanded()
   }
 }
 
-void Fx80::handleEscape(uint8_t c)
+FLASHMEM void Fx80::handleEscape(uint8_t c)
 {
   switch (c) {
   case 75: // single-density graphics (480 dots per 8" line)
@@ -219,7 +225,7 @@ void Fx80::handleEscape(uint8_t c)
   }
 }
 
-void Fx80::handleActiveEscapeMode(uint8_t c)
+FLASHMEM void Fx80::handleActiveEscapeMode(uint8_t c)
 {
   switch (escapeModeActive) {
   case 42: // ESC *: mode byte selects density, then switch to length+data
@@ -269,7 +275,7 @@ void Fx80::handleActiveEscapeMode(uint8_t c)
   case 74: // ESC J: immediate line feed of n/216" (no CR, doesn't change spacing)
     emitLine();
     clearLine();
-    g_printer->moveDownPixels(c / 3);
+    if (g_printer) g_printer->moveDownPixels(c / 3);
     break;
   case 33: // ESC !: Master Select bit field
     fontMode = FM_Pica;
@@ -361,7 +367,7 @@ static bool escapeParamIsRawByte(uint8_t esc)
   }
 }
 
-void Fx80::input(uint8_t c)
+FLASHMEM void Fx80::input(uint8_t c)
 {
   // The Apple sets bit 7 on everything it prints: Applesoft's
   // CHR$(27) arrives as $9B. We check for both (by stripping the bit).
@@ -455,7 +461,7 @@ void Fx80::input(uint8_t c)
     carriageDot = 0;
     if (currentLine > 0) {
       uint16_t linesRemaining = formLengthLines - currentLine;
-      g_printer->moveDownPixels(linesRemaining * (twoSixteenthsLineSpacing / 3));
+      if (g_printer) g_printer->moveDownPixels(linesRemaining * (twoSixteenthsLineSpacing / 3));
     }
     currentLine = 0;
     return;
@@ -503,7 +509,7 @@ void Fx80::plotDot(uint16_t x, uint8_t row, uint8_t width)
 }
 
 // add the given character on the line at the current carriage dot position
-void Fx80::addCharacter(uint8_t c)
+FLASHMEM void Fx80::addCharacter(uint8_t c)
 {
   // Jigger up the character if we're in an international mode
   if (charsetEnabled != CS_USA) {
@@ -682,7 +688,7 @@ uint8_t Fx80::characterWidthOfSelectedFont(uint8_t c)
 void Fx80::lineFeed()
 {
   emitLine();
-  g_printer->moveDownPixels(twoSixteenthsLineSpacing / 3);
+  if (g_printer) g_printer->moveDownPixels(twoSixteenthsLineSpacing / 3);
   clearLine();
   carriageDot = leftMarginDot;
   currentLine++;
@@ -699,6 +705,7 @@ void Fx80::emitLine()
 {
   // FIXME: this is very wrong. Doesn't deal with line advance
   // properly. But it's good enough for debugging basic operation.
-  g_printer->addLine(rowOfBits);
+  if (g_printer)
+    g_printer->addLine(rowOfBits);
 }
 

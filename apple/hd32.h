@@ -9,14 +9,16 @@
 #endif
 
 #include "filemanager.h"
-#include "applemmu.h"
+#include "mmu.h"
 #include "slot.h"
 
 #include "LRingBuffer.h"
 
 class HD32 : public Slot {
  public:
-  HD32(AppleMMU *mmu);
+  // The card copies blocks to and from memory through mmu, as the CPU
+  // sees it (the //e's AppleMMU, or the IIgs's bank $00)
+  HD32(MMU *mmu);
   virtual ~HD32();
 
   virtual bool Serialize(int8_t fd);
@@ -38,6 +40,10 @@ class HD32 : public Slot {
   // off once the drive has been quiet for a moment.
   void maintenance(int64_t cycles);
 
+  // Each drive's block transfers so far, for a front end with no VMui
+  // that draws its own activity lights (the IIgs on the Teensy)
+  uint32_t transfers[2];
+
  protected:
   void noteActivity(uint8_t drive);
  public:
@@ -49,7 +55,7 @@ class HD32 : public Slot {
   bool pastEnd();
 
  private:
-  AppleMMU *mmu;
+  MMU *mmu;
 
   uint8_t driveSelected; // 0 or 1
   uint8_t unitSelected; // b7 = drive#; b6..4 = slot#; b3..0 = ?
@@ -74,6 +80,11 @@ class HD32 : public Slot {
   // Activity light: lit by a block read or write, out after a short quiet
   // spell (0 means not lit).
   int64_t activityUntil[2];
+
+  // periodic flushes to prevent flushed, unwritten writes
+  bool unflushed;
+  uint32_t writes, writesAtCheck;
+  int64_t nextFlushCheck;
 
   // One block of read cache. Keyed on the drive as well as the block number:
   // both drives have a block 5, and a swapped image has a new block 0.

@@ -7,8 +7,10 @@
 #include "globals.h"
 #include "wsola-speaker.h"
 #include "applevm.h"
+#include "doc5503.h"
 
 TeensyAudio audioDriver;
+static int64_t caughtUp = 0;   // use for WSOLA playback samples
 AudioMixer4             mixer2;
 AudioMixer4             mixer1;
 AudioOutputMQS          i2s;
@@ -23,7 +25,10 @@ AudioConnection         patchCord4(mixer1, 0, i2s, 0);
 
 static volatile uint8_t audioRunning = 0;
 
-TeensySpeaker::TeensySpeaker(uint8_t sda, uint8_t scl) : PhysicalSpeaker()
+DOC5503 * volatile g_gsDoc = NULL;
+volatile uint32_t g_audioCycles = 0;
+
+TeensySpeaker::TeensySpeaker() : PhysicalSpeaker()
 {
   toggleState = false;
   mixerValue = 0x80;
@@ -45,6 +50,7 @@ void TeensySpeaker::begin()
   toggleState = false;
   audioRunning = 0;
   __enable_irq();
+  caughtUp = 0;
 }
 
 void TeensySpeaker::reset()
@@ -52,10 +58,37 @@ void TeensySpeaker::reset()
   __disable_irq();
   wsola_reset();
   __enable_irq();
+  caughtUp = 0;
+}
+
+// WSOLA turns the speaker's toggles into samples for the audio
+// interrupt to read. That work runs with interrupts off. The IIgs
+// catches up once a frame (about 735 samples), which kept interrupts
+// off for about 270us, and Serial3's FIFO (the ESP-01, at 230400
+// baud) overruns after about 170us. So we catch up in steps of 256
+// cycles (about 11 samples), with interrupts on between them which
+// satisfies both.
+static void catchUp(int64_t c)
+{
+  if (caughtUp > c || c - caughtUp > 1023000) {
+    // After a reset or a long pause (the BIOS) just reset
+    __disable_irq();
+    wsola_flush(c);
+    __enable_irq();
+  } else {
+    for (int64_t at = caughtUp; at < c;) {
+      at = (c - at > 256) ? at + 256 : c;
+      __disable_irq();
+      wsola_flush(at);
+      __enable_irq();
+    }
+  }
+  caughtUp = c;
 }
 
 void TeensySpeaker::toggle(int64_t c)
 {
+  catchUp(c);
   __disable_irq();
   wsola_toggle(c, HIGHVAL, LOWVAL);
   __enable_irq();
@@ -63,9 +96,7 @@ void TeensySpeaker::toggle(int64_t c)
 
 void TeensySpeaker::maintainSpeaker(int64_t c, uint64_t microseconds)
 {
-  __disable_irq();
-  wsola_flush(c);
-  __enable_irq();
+  catchUp(c);
 }
 
 void TeensySpeaker::maintainSpeaker() {}
@@ -78,6 +109,7 @@ void TeensySpeaker::mixOutput(uint8_t v) {}
 // block size from the internal 256-sample analysis frame.
 void TeensyAudio::update(void)
 {
+  uint32_t startCycles = ARM_DWT_CYCCNT;
   audio_block_t *block = allocate();
   if (!block) return;
 
@@ -121,6 +153,20 @@ void TeensyAudio::update(void)
 
   __enable_irq();
 
+  // The DOC turns interrupts off and back on around its own ring
+  // buffer, so this has to be outside the section above
+  if (g_gsDoc) {
+    int16_t docBuf[AUDIO_BLOCK_SAMPLES];
+    g_gsDoc->renderToBuffer(docBuf, AUDIO_BLOCK_SAMPLES);
+    for (int i = 0; i < AUDIO_BLOCK_SAMPLES; i++) {
+      int32_t mixed = (int32_t)block->data[i] + (int32_t)docBuf[i];
+      if (mixed > 0x7FFF) mixed = 0x7FFF;
+      if (mixed < -0x7FFF) mixed = -0x7FFF;
+      block->data[i] = (int16_t)mixed;
+    }
+  }
+
   transmit(block, 0);
   release(block);
+  g_audioCycles += ARM_DWT_CYCCNT - startCycles;
 }

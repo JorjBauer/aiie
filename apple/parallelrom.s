@@ -56,8 +56,15 @@
 ;
 ; The hooks are entered knowing nothing about the slot, and the ROM has no
 ; way to learn its own address without an absolute reference, so the
-; emulator fills in two immediates at $Cn07 and $Cn09 when it loads the ROM
+; emulator fills in two immediates at $Cn09 and $Cn0B when it loads the ROM
 ; (ParallelCard::loadROM). Nothing else in the image depends on the slot.
+;
+; THE ID BYTES
+;
+; GS/OS's PARALLEL.CARD port driver recognizes a parallel card if $Cn05 and 
+; $Cn07 are both $48... so this is a little overly clever to make that happen.
+; We do PHY PHX PHA, which puts $48 at $Cn05, and then a BIT $48 (a zero
+; page read that leaves the carry alone) puts it at $Cn07.
 
         .setcpu "65C02"
         .org    $C100
@@ -95,9 +102,10 @@ noreset:
 common:
         phy
         phx
-        pha
-slotx:  ldx     #$C1            ; $Cn06: X = $Cn, filled in by ParallelCard::loadROM
-sloty:  ldy     #$10            ; $Cn08: Y = $n0, likewise
+        pha                     ; $Cn05: $48, the first ID byte
+idbit:  bit     $48             ; $Cn07: $48, the second (see THE ID BYTES)
+slotx:  ldx     #$C1            ; $Cn08: X = $Cn, filled in by ParallelCard::loadROM
+sloty:  ldy     #$10            ; $Cn0A: Y = $n0, likewise
         bcs     output
         cpx     CSWH            ; PR#n just pointed CSW here?
         bne     reset
@@ -170,7 +178,6 @@ done:   pla
         ply
         rts
 
-xdone:  bra     done            ; the command code is too far for one branch
 cancel: dec     FLAGS,x         ; a return cancels the command and is printed
         bra     send
 
@@ -194,14 +201,14 @@ command:
         pla
         adc     NUM,x
         sta     NUM,x
-        bra     xdone
+        bra     done
 
 newcmd: sta     CMDCH,x
         lda     #$FF            ; and then it is no letter either
 letter: dec     FLAGS,x         ; whatever it is, the command ends here
         sbc     #'H'-'0'        ; C is set from the compare above
         cmp     #8
-        bcs     xdone           ; not H..O: swallowed
+        bcs     done            ; not H..O: swallowed
         and     #3              ; H..O pair up: H/L = 0, I/M = 1, J/N = 2, K/O = 3
         beq     cmdquiet
         dec     a
@@ -228,14 +235,16 @@ cmdquiet:
         sta     FLAGS,x
 setlen: lda     NUM,x
         cmp     #40
-        bcc     xdone           ; no number, or one too small: keep the width
+        bcc     done            ; no number, or one too small: keep the width
 setwidth:
         sta     LEN,x
-        bra     xdone
+        bra     done
 
 ; The offsets are a contract with ParallelCard::loadROM; refuse to
 ; assemble if anything moved.
         .assert noreset = rom+$02, error, "the no-reset entry must be at $Cn02"
-        .assert slotx   = rom+$06, error, "the ldx slot byte must be at $Cn07"
-        .assert sloty   = rom+$08, error, "the ldy slot byte must be at $Cn09"
+        .assert slotx   = rom+$08, error, "the ldx slot byte must be at $Cn09"
+        .assert sloty   = rom+$0A, error, "the ldy slot byte must be at $Cn0B"
+        .assert rom+$05 = common+2, error, "$Cn05 must be the PHA (an ID byte)"
+        .assert idbit   = rom+$06, error, "$Cn07 must be BIT $48's operand (an ID byte)"
         .assert *      <= rom+$100, error, "ROM must fit in 256 bytes"

@@ -11,6 +11,9 @@
 #include "physicalprinter.h"
 
 #define HEIGHT 800        // window height == the viewport into the paper roll
+// The roll is 144 rows to the inch (the ImageWriter's 1/144" steps), and a
+// page is 11" (1584 rows), so the window shows half a page
+#define PAGE_ROWS 1584
 #define NATIVEWIDTH 960   // FIXME: printer can change density...
 #define WIDTH 960         // the printable area: 8" at 120 dpi
 // Fanfold paper: a 1/2" sprocket strip (60 px at 120 dpi) down each side of the
@@ -33,6 +36,11 @@ class SDLPrinter : public PhysicalPrinter {
   virtual void addLine(uint8_t *rowOfBits); // 960 pixels wide (120 bytes) x 9 rows
   virtual void update();
   virtual void moveDownPixels(uint8_t p);
+  virtual void addLine144(uint8_t *rows18);  // 18 rows, 1/144" apart
+  virtual void moveDown144(uint16_t n);
+  virtual void moveUp144(uint16_t n);    // the roll can back up
+  virtual bool printsColor() { return true; }
+  virtual void addLine144Ink(uint8_t *rows18, uint8_t ink);
 
   void savePng();                           // saves the roll to the next free page-N.png files
   void clear();                             // blank the roll and start over
@@ -52,6 +60,7 @@ class SDLPrinter : public PhysicalPrinter {
   bool greenbarEnabled() { return greenbar; }
 
  private:
+  void drawRows(const uint8_t *rowOfBits, int rows, int tall, uint8_t ink);
   void ensureRows(uint32_t need);           // grow the roll to hold at least `need` rows
   void writePngPage(const char *path, uint32_t startRow, uint32_t nrows); // one page image
   uint32_t viewWidth() { return greenbar ? VIEWMAX : WIDTH; }
@@ -71,6 +80,9 @@ class SDLPrinter : public PhysicalPrinter {
   bool greenbar;          // fanfold greenbar paper instead of plain white
 
   uint8_t  *_bitmap;      // WIDTH * allocRows, grows with the roll
+                          // (a byte a dot: the PhysicalPrinter INK_ bits
+                          // of the ribbon colors printed there)
+  bool hasColor;
   uint32_t *_viewPixels;  // VIEWMAX * HEIGHT ARGB, the viewport uploaded to the texture
 
   SDL_Window   *window;

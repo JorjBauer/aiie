@@ -6,7 +6,7 @@
 // Fun trivia: the Apple //e was in production from January 1983 to
 // November 1993. And the 65C02 in them supported weird BCD math modes.
 #define PREFSMAGIC 0x01831093
-#define PREFSVERSION 15
+#define PREFSVERSION 17
 
 #ifndef MAXPATH
 #define MAXPATH 255
@@ -42,48 +42,46 @@ typedef struct _prefs {
 
   // v8+: speed in half-speed steps, like 'speed', but wide enough for
   // 128x (256 steps) and up. 'speed' saturates at 255 (127.5x) and is
-  // still written for older readers. Carved out of 'reserved' so the
-  // struct layout is unchanged.
+  // still written for older readers.
   uint16_t speed16;
 
-  // v9+: Uthernet (W5100) card slot; 0 = disabled. Carved from reserved after
-  // speed16 so the offsets of the disk/hd paths and the footer do not move.
+  // v9+: Uthernet (W5100) card slot; 0 = disabled.
   uint8_t slotUthernet;
 
   // v10+: WiFi credentials for the Teensy's ESP co-processor (Uthernet MAC-RAW).
-  // Carved from reserved so the disk/hd path offsets and the footer do not move.
   char wifiSSID[33];
   char wifiPass[64];
 
   // v11+: inbound NAT (Uthernet) port forwarding. natFwd is a comma-separated
   // list of Apple listen ports to expose to the outside (e.g. "6580,23"); the
   // host/ESP port is derived per-platform (SDL bumps privileged ports by
-  // natPortOffset to avoid needing root; Teensy uses the port as-is). Carved
-  // from reserved so the disk/hd path offsets and footer do not move.
+  // natPortOffset to avoid needing root; Teensy uses the port as-is).
   uint16_t natPortOffset;
   char natFwd[48];
 
   // v12+: user-mode NAT subnet as a dotted network address (e.g. "10.0.2.0").
   // A /24 is assumed: the gateway is .2, the advertised DNS is .3, and the
-  // Apple's DHCP lease is .15. Carved from reserved so the disk/hd path offsets
-  // and the footer do not move.
+  // Apple's DHCP lease is .15.
   char natSubnet[16];
 
   // v13+: Video7 / A2DVI foreground-background color text. 0 = off (a stock
-  // //e with no RGB card), 1 = on. Carved from reserved so the disk/hd path
-  // offsets and the footer do not move.
+  // //e with no RGB card), 1 = on.
   uint8_t video7;
 
   // v14+: printer paper stock. 0 = plain white, 1 = greenbar fanfold with
-  // sprocket strips. Carved from reserved so the disk/hd path offsets and the
-  // footer do not move.
+  // sprocket strips.
   uint8_t greenbar;
 
-  // v15+: Sound/Speech I card slot; 0 = disabled. Carved from reserved so the
-  // disk/hd path offsets and the footer do not move.
+  // v15+: Sound/Speech I card slot; 0 = disabled.
   uint8_t slotSoundSpeech;
 
-  char reserved[MAXPATH - 4 - 5 - 1 - 2 - 1 - 33 - 64 - 2 - 48 - 16 - 1 - 1 - 1]; // 255 is the Teensy MAXPATH size (less fields above)
+  // v16+: the machine to run (MACHINE_* in biosmachine.h), 0 = the //e.
+  uint8_t machine;
+
+  // v17+: Super Serial Card slot; 0 = disabled.
+  uint8_t slotSSC;
+
+  char reserved[MAXPATH - 4 - 5 - 1 - 2 - 1 - 33 - 64 - 2 - 48 - 16 - 1 - 1 - 1 - 1 - 1]; // 255 is the Teensy MAXPATH size (less fields above)
 
   char disk1[MAXPATH];
   char disk2[MAXPATH];

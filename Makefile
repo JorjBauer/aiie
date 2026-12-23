@@ -6,7 +6,6 @@ LDFLAGS=-L/usr/local/lib -L/opt/homebrew/lib
 include $(dir $(lastword $(MAKEFILE_LIST)))aiie.mk
 
 SDLLIBS=-lSDL2 -lpthread -lz
-FBLIBS=-lpthread
 
 CFLAGS=-Wall -I/usr/include/SDL2 -I .. $(AIIE_CFLAGS) -I/usr/local/include/SDL2 -I/opt/homebrew/include/SDL2 -g -O2 -DSUPPRESSREALTIME -DSTATICALLOC -DAIIE -DAIIE_DEBUGGER
 CXXFLAGS=-Wall -I/usr/include/SDL2 -I .. $(AIIE_CFLAGS) -I/usr/local/include/SDL2 -I/opt/homebrew/include/SDL2 -g -O2 -DSUPPRESSREALTIME -DSTATICALLOC -DAIIE -DAIIE_DEBUGGER
@@ -17,20 +16,22 @@ COMMONSRCS=$(AIIE_CORE_SRCS)
 
 COMMONOBJS=$(AIIE_CORE_OBJS)
 
-FBSRCS=linuxfb/linux-speaker.cpp linuxfb/fb-display.cpp linuxfb/linux-keyboard.cpp linuxfb/fb-paddles.cpp nix/nix-filemanager.cpp linuxfb/aiie.cpp linuxfb/linux-printer.cpp nix/nix-clock.cpp nix/nix-prefs.cpp
-
-FBOBJS=linuxfb/linux-speaker.o linuxfb/fb-display.o linuxfb/linux-keyboard.o linuxfb/fb-paddles.o nix/nix-filemanager.o linuxfb/aiie.o linuxfb/linux-printer.o nix/nix-clock.o nix/nix-prefs.o
-
 SDLSRCS=sdl/sdl-speaker.cpp sdl/sdl-display.cpp sdl/sdl-keyboard.cpp sdl/sdl-paddles.cpp nix/nix-filemanager.cpp sdl/aiie.cpp sdl/sdl-printer.cpp nix/nix-clock.cpp nix/nix-prefs.cpp nix/debug-socket.cpp sdl/sdl-mouse.cpp sdl/sdl-uthernet2.cpp sdl/usernet-bsd.cpp
 
 SDLOBJS=sdl/sdl-speaker.o sdl/sdl-display.o sdl/sdl-keyboard.o sdl/sdl-paddles.o nix/nix-filemanager.o sdl/aiie.o sdl/sdl-printer.o nix/nix-clock.o nix/nix-prefs.o nix/debug-socket.o sdl/sdl-mouse.o sdl/sdl-uthernet2.o sdl/usernet-bsd.o
 
-ROMS=apple/applemmu-rom.h apple/diskii-rom.h apple/parallel-rom.h apple/hd32-rom.h apple/mouse-rom.h
+# The IIgs, which aiie-sdl runs with --gs or from the BIOS's Machine
+# row. These stay out of aiie.mk's core list so the other builds that
+# share it don't get them.
+GSOBJS=cpu816.o iigs/gsmmu.o iigs/scc8530.o iigs/adb.o iigs/iwm.o iigs/disk35.o iigs/disk525.o iigs/gsrtc.o iigs/doc5503.o iigs/gsdisplay.o iigs/gsbiosmachine.o sdl/sdl-gs-speaker.o sdl/aiie-gs.o
+
+ROMS=apple/applemmu-rom.h apple/diskii-rom.h apple/parallel-rom.h apple/hd32-rom.h apple/mouse-rom.h apple/sscrom-rom.h
 
 # Some objects include the generated ROM headers, so every object waits
 # for them. Without this a parallel build of a fresh tree compiles those
 # files before the headers exist.
-$(COMMONOBJS) $(SDLOBJS) $(FBOBJS): | roms
+$(COMMONOBJS) $(SDLOBJS) $(GSOBJS): | roms
+$(GSOBJS): | gsrom
 
 # ---- Teensy 4.1 firmware build (via arduino-cli) ----
 # The 'teensy' subdirectory is an Arduino sketch: teensy.ino plus symlinks to
@@ -43,10 +44,11 @@ $(COMMONOBJS) $(SDLOBJS) $(FBOBJS): | roms
 #   make teensy-install PORT=/dev/cu.usbmodem12345
 ARDUINO_CLI   ?= arduino-cli
 TEENSY_BOARD  ?= teensy:avr:teensy41
-# README builds at 528MHz ("Faster"); the 4.1 can go to 600. usb=serial
-# because keyboard input arrives via USBHost, not the device USB type.
-TEENSY_SPEED  ?= 528
+# The Teensy 4.1 runs at 600MHz. The //e is fine at 528MHz (the README
+# builds it at 528, "Faster"), but the IIgs runs too slowly at 528.
+TEENSY_SPEED  ?= 600
 TEENSY_OPT    ?= o2std
+# usb=serial because keyboard input arrives via USBHost, not the device USB type
 TEENSY_USB    ?= serial
 TEENSY_FQBN   ?= $(TEENSY_BOARD):speed=$(TEENSY_SPEED),opt=$(TEENSY_OPT),usb=$(TEENSY_USB)
 TEENSY_SKETCH ?= teensy
@@ -59,30 +61,30 @@ TEENSY_SDIMAGE ?= AIIE.HEX
 # board in bootloader mode (you may need to press the button on the Teensy).
 PORT          ?=
 
-.PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage
+.PHONY: cpu816 fetch-ss816 test-cpu816 test-cpu816-selfcheck test-gsrom test-gshd test-gs35 test-gs525 test-gstext test-gsvideo test-gssmall test-gskbd test-gsdoc test-gsirq test-gsuthernet test-gsprinter test-gsrtc test-iwm
+.PHONY: test-video7 test-vsplit test-floatingbus test-c800latch test-hd32rom test-mouserom test-parallelrom test-ssc test-monovideo roms firmware clean teensy teensy-libs teensy-upload teensy-install teensy-clean teensy-sdimage teensy-gsbench teensy-gsbench-upload gsrom
 
 all:
-	@echo You want \'make sdl\', \'make linuxfb\', or \'make teensy\'.
+	@echo You want \'make sdl\' or \'make teensy\'.
 
 # "make -s print-AIIE_CORE_SRCS" prints one variable, for build scripts
 # that can't include aiie.mk themselves
 print-%:
 	@echo $($*)
 
-sdl: roms $(COMMONOBJS) $(SDLOBJS)
-	g++ $(LDFLAGS) $(SDLLIBS) -o aiie-sdl $(COMMONOBJS) $(SDLOBJS)
-
-linuxfb: roms $(COMMONOBJS) $(FBOBJS)
-	g++ $(LDFLAGS) $(FBLIBS) -o aiie-fb $(COMMONOBJS) $(FBOBJS)
+sdl: roms gsrom $(COMMONOBJS) $(SDLOBJS) $(GSOBJS)
+	g++ $(LDFLAGS) $(SDLLIBS) -o aiie-sdl $(COMMONOBJS) $(SDLOBJS) $(GSOBJS)
 
 # Optional extra compiler flags, e.g. diagnostics:
 #   make teensy-install TEENSY_EXTRA_FLAGS=-DDEBUG_FlexSerial
 TEENSY_EXTRA_FLAGS ?=
-TEENSY_EXTRA := $(if $(TEENSY_EXTRA_FLAGS),--build-property compiler.cpp.extra_flags=$(TEENSY_EXTRA_FLAGS),)
+# The Teensy core's recipes don't use compiler.cpp.extra_flags, so they
+# go in build.flags.dep (just -MMD on the Teensy 4.1)
+TEENSY_EXTRA := $(if $(TEENSY_EXTRA_FLAGS),--build-property "build.flags.dep=-MMD $(TEENSY_EXTRA_FLAGS)",)
 
 # Compile the Teensy firmware. ROM headers (built by 'roms') are symlinked
 # into the sketch folder, so they must exist before arduino-cli runs.
-teensy: roms
+teensy: roms gsrom
 	$(ARDUINO_CLI) compile --fqbn $(TEENSY_FQBN) --library $(CURDIR)/wozzle --output-dir $(TEENSY_BUILD) $(TEENSY_EXTRA) $(TEENSY_SKETCH)
 
 # One-time helper to install the libraries the sketch depends on.
@@ -96,11 +98,19 @@ teensy-libs:
 # reuses arduino-cli's build cache, so this is fast after 'make teensy'.
 # If the board isn't auto-detected, pass PORT=/dev/cu.usbmodemNNNN.
 # teensy-install is an alias for teensy-upload.
-teensy-upload teensy-install: roms
+teensy-upload teensy-install: roms gsrom
 	$(ARDUINO_CLI) compile --fqbn $(TEENSY_FQBN) --library $(CURDIR)/wozzle -u $(if $(PORT),-p $(PORT),) $(TEENSY_EXTRA) $(TEENSY_SKETCH)
 
 teensy-clean:
-	rm -rf $(TEENSY_BUILD)
+	rm -rf $(TEENSY_BUILD) $(GSBENCH_BUILD)
+
+GSBENCH_BUILD ?= teensy-gsbench/build
+
+teensy-gsbench: gsrom
+	$(ARDUINO_CLI) compile --fqbn $(TEENSY_FQBN) --library $(CURDIR)/wozzle --output-dir $(GSBENCH_BUILD) teensy-gsbench
+
+teensy-gsbench-upload: gsrom
+	$(ARDUINO_CLI) compile --fqbn $(TEENSY_FQBN) --library $(CURDIR)/wozzle -u $(if $(PORT),-p $(PORT),) teensy-gsbench
 
 # Build, then copy the firmware image to $(TEENSY_SDIMAGE) for SD-card
 # self-update: drop that file in the root of the Teensy's MicroSD card and
@@ -234,6 +244,18 @@ test-parallelrom: roms $(PARROMTEST_SRCS)
 	g++ $(PARROMTEST_FLAGS) $(PARROMTEST_SRCS) -o tests/test-parallelrom
 	./tests/test-parallelrom
 
+SSCTEST_SRCS = tests/test-ssc.cpp \
+               apple/appledisplay.cpp apple/applemmu.cpp \
+               apple/ssc.cpp apple/imagewriter.cpp \
+               apple/noslotclock.cpp nix/nix-clock.cpp \
+               cpu.cpp vmram.cpp lcg.cpp LRingBuffer.cpp \
+               nix/nix-filemanager.cpp physicaldisplay.cpp
+SSCTEST_FLAGS = $(VIDEO7TEST_FLAGS)
+
+test-ssc: roms $(SSCTEST_SRCS)
+	g++ $(SSCTEST_FLAGS) $(SSCTEST_SRCS) -o tests/test-ssc
+	./tests/test-ssc
+
 # The two monochrome display types must emit nothing but white and black
 # from the graphics renderers, at full width: see tests/test-monovideo.cpp.
 MONOVIDEOTEST_SRCS = tests/test-monovideo.cpp \
@@ -257,12 +279,183 @@ test-soundspeech: $(SOUNDSPEECHTEST_SRCS) apple/sc01params.h
 	g++ $(SOUNDSPEECHTEST_FLAGS) $(SOUNDSPEECHTEST_SRCS) -o tests/test-soundspeech
 	./tests/test-soundspeech
 
-# hd32.rom, mouse.rom and parallel.rom are the card ROMs assembled from
-# apple/hd32rom.s, apple/mouserom.s and apple/parallelrom.s. The assembled
-# images are bundled in the tree, so no build needs an assembler;
-# "make firmware" rebuilds them after a source change.
-roms: apple2e.rom disk.rom parallel.rom hd32.rom mouse.rom
-	./util/genrom.pl apple2e.rom disk.rom parallel.rom hd32.rom mouse.rom
+# The 65C816 (cpu816.cpp), for the IIgs
+cpu816: cpu816.o
+	@echo "cpu816.o is up to date"
+
+# The 65C816 against the SingleStepTests suite: see tests/test-cpu816.cpp.
+# The suite is 512 files, 500MB gzipped, and is downloaded on demand via
+# "fetch-ss816" which puts it in $(SS816_DIR). test-cpu816 runs the tests
+#   make test-cpu816 ARGS="-o a9,bd -m n -f 3"
+SS816_DIR ?= tests/ss816
+CPU816TEST_SRCS = tests/test-cpu816.cpp cpu816.cpp
+
+tests/test-cpu816: $(CPU816TEST_SRCS) cpu816.h
+	g++ -Wall -g -O2 -I . $(CPU816TEST_SRCS) -lz -o tests/test-cpu816
+
+fetch-ss816:
+	./util/fetch-ss816.sh $(SS816_DIR)
+
+test-cpu816: tests/test-cpu816
+	./tests/test-cpu816 -q -d $(SS816_DIR) $(ARGS)
+
+test-cpu816-selfcheck: tests/test-cpu816
+	./tests/test-cpu816 -q -z -d $(SS816_DIR)
+	./tests/test-cpu816 -q -t -d $(SS816_DIR) -n 1000
+
+# The IIgs's 5.25" drives read their disks with the wozzle library, as
+# the //e's Disk II does. These are the //e build's objects.
+GSWOZ_OBJS = apple/woz-serializer.o apple/wozhost-aiie.o $(WOZCORE_OBJS)
+
+# The IIgs ROM 3, headless: see tests/test-gsrom.cpp.
+#    make test-gsrom ROM=/path/to/rom3.bin
+# ROM= defaults to the image the IIgs build uses.
+ROM ?= iigs-rom3.rom
+# With EXPECT="text" it's a test, passing only if that's on the screen.
+GSROMTEST_SRCS = tests/test-gsrom.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
+                 iigs/gsglobals.cpp cpu816.cpp apple/hd32.cpp nix/nix-filemanager.cpp
+
+tests/test-gsrom: $(GSROMTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h apple/hd32.h apple/hd32-rom.h
+	g++ -Wall -g -O2 -I . -I apple $(AIIE_CFLAGS) $(GSROMTEST_SRCS) -o tests/test-gsrom
+
+test-gsrom: tests/test-gsrom
+	@if [ -z "$(ROM)" ]; then echo "usage: make test-gsrom ROM=/path/to/rom3.bin [EXPECT=text]"; exit 2; fi
+	./tests/test-gsrom -r "$(ROM)" $(if $(EXPECT),-e "$(EXPECT)") $(ARGS)
+
+# Test booting a hard drive image from the HD32 card in slot 7.
+#    make test-gshd ROM=/path/to/rom3.bin DISK=disks/A2DeskTop-1.6-alpha3-en_800k.po \
+#         EXPECT="Starting Apple II DeskTop"
+test-gshd: tests/test-gsrom
+	@if [ -z "$(ROM)" ] || [ -z "$(DISK)" ]; then echo "usage: make test-gshd ROM=/path/to/rom3.bin DISK=image [EXPECT=text] [CYCLES=millions]"; exit 2; fi
+	cp "$(DISK)" tests/gshd-disk.img
+	./tests/test-gsrom -q -r "$(ROM)" -d tests/gshd-disk.img -c $(if $(CYCLES),$(CYCLES),8) $(if $(EXPECT),-e "$(EXPECT)") $(ARGS)
+
+# Test booting an 800K disk image from the first 3.5" drive, with
+# no disk in slot 7, so the ROM's scan gets to slot 5.
+#    make test-gs35 ROM=/path/to/rom3.bin DISK=disks/A2DeskTop-1.6-alpha3-en_800k.po \
+#         EXPECT="Starting Apple II DeskTop"
+test-gs35: tests/test-gsrom
+	@if [ -z "$(ROM)" ] || [ -z "$(DISK)" ]; then echo "usage: make test-gs35 ROM=/path/to/rom3.bin DISK=image [EXPECT=text] [CYCLES=millions]"; exit 2; fi
+	cp "$(DISK)" tests/gs35-disk.img
+	./tests/test-gsrom -q -r "$(ROM)" -3 tests/gs35-disk.img -c $(if $(CYCLES),$(CYCLES),30) $(if $(EXPECT),-e "$(EXPECT)") $(ARGS)
+
+# Test booting a 5.25" disk image from the first 5.25" drive, in slot 6
+#    make test-gs525 ROM=/path/to/rom3.bin DISK="disks/DOS 3.3 System Master.woz" \
+#         EXPECT="DOS VERSION 3.3"
+test-gs525: tests/test-gsrom
+	@if [ -z "$(ROM)" ] || [ -z "$(DISK)" ]; then echo "usage: make test-gs525 ROM=/path/to/rom3.bin DISK=image [EXPECT=text] [CYCLES=millions]"; exit 2; fi
+	d="$(DISK)"; rm -f tests/gs525-disk.*; cp "$$d" "tests/gs525-disk.$${d##*.}" && \
+	./tests/test-gsrom -q -r "$(ROM)" -5 tests/gs525-disk.* -c $(if $(CYCLES),$(CYCLES),40) $(if $(EXPECT),-e "$(EXPECT)") $(ARGS)
+
+GSTEXTTEST_SRCS = tests/test-gstext.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
+                  cpu816.cpp iigs/gsglobals.cpp
+
+tests/test-gstext: $(GSTEXTTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h apple/textglyph.h apple/font.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSTEXTTEST_SRCS) -o tests/test-gstext
+
+test-gstext: tests/test-gstext
+	./tests/test-gstext
+
+GSVIDEOTEST_SRCS = tests/test-gsvideo.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
+                   cpu816.cpp iigs/gsglobals.cpp
+
+tests/test-gsvideo: $(GSVIDEOTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h apple/textglyph.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSVIDEOTEST_SRCS) -o tests/test-gsvideo
+
+test-gsvideo: tests/test-gsvideo
+	./tests/test-gsvideo
+
+# GSDisplay's small frame (the Teensy's 320x240 RGB565), on the host.
+# ARGS=/some/dir also writes each screen there as a PPM.
+GSSMALLTEST_SRCS = tests/test-gssmall.cpp iigs/gsdisplay.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
+                   cpu816.cpp iigs/gsglobals.cpp
+
+tests/test-gssmall: $(GSSMALLTEST_SRCS) cpu816.h iigs/gsdisplay.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h apple/textglyph.h
+	g++ -Wall -g -O2 -DGS_SMALL_FRAME -I . -I apple $(WOZCORE_CFLAGS) $(GSSMALLTEST_SRCS) -o tests/test-gssmall
+
+test-gssmall: tests/test-gssmall
+	./tests/test-gssmall $(ARGS)
+
+GSKBDTEST_SRCS =tests/test-gskbd.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
+                iigs/gsglobals.cpp
+
+tests/test-gskbd: $(GSKBDTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSKBDTEST_SRCS) -o tests/test-gskbd
+
+test-gskbd: tests/test-gskbd
+	./tests/test-gskbd
+
+# The Ensoniq DOC and the sound GLU: see tests/test-gsdoc.cpp
+GSDOCTEST_SRCS = tests/test-gsdoc.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
+                 iigs/gsglobals.cpp
+
+tests/test-gsdoc: $(GSDOCTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSDOCTEST_SRCS) -o tests/test-gsdoc
+
+test-gsdoc: tests/test-gsdoc
+	./tests/test-gsdoc
+
+GSIRQTEST_SRCS = tests/test-gsirq.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
+                 iigs/gsglobals.cpp
+
+tests/test-gsirq: $(GSIRQTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSIRQTEST_SRCS) -o tests/test-gsirq
+
+test-gsirq: tests/test-gsirq
+	./tests/test-gsirq
+
+# The Uthernet II for the IIgs
+GSU2TEST_SRCS = tests/test-gsuthernet.cpp apple/uthernet2.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp \
+                iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp \
+                cpu816.cpp iigs/gsglobals.cpp
+
+tests/test-gsuthernet: $(GSU2TEST_SRCS) cpu816.h iigs/gsmmu.h apple/uthernet2.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSU2TEST_SRCS) -o tests/test-gsuthernet
+
+test-gsuthernet: tests/test-gsuthernet
+	./tests/test-gsuthernet
+
+# The printer port: the SCC, the ImageWriter II, and PR#1
+GSPRINTTEST_SRCS = tests/test-gsprinter.cpp apple/imagewriter.cpp apple/fx80.cpp iigs/gsmmu.cpp \
+                   iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp \
+                   $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp iigs/gsglobals.cpp
+
+tests/test-gsprinter: $(GSPRINTTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/scc8530.h apple/imagewriter.h apple/iw-font.h apple/iw-corr-font.h apple/iw-nlq-font.h physicalprinter.h serialdevice.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSPRINTTEST_SRCS) -o tests/test-gsprinter
+
+test-gsprinter: tests/test-gsprinter
+	./tests/test-gsprinter $(ROM)
+
+GSRTCTEST_SRCS = tests/test-gsrtc.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
+                 iigs/gsglobals.cpp
+
+tests/test-gsrtc: $(GSRTCTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(GSRTCTEST_SRCS) -o tests/test-gsrtc
+
+test-gsrtc: tests/test-gsrtc
+	./tests/test-gsrtc
+
+IWMTEST_SRCS = tests/test-iwm.cpp iigs/gsmmu.cpp iigs/scc8530.cpp iigs/adb.cpp iigs/iwm.cpp iigs/disk35.cpp iigs/disk525.cpp $(GSWOZ_OBJS) iigs/gsrtc.cpp iigs/doc5503.cpp cpu816.cpp \
+               iigs/gsglobals.cpp nix/nix-filemanager.cpp
+
+tests/test-iwm: $(IWMTEST_SRCS) cpu816.h iigs/gsmmu.h iigs/adb.h iigs/iwm.h iigs/disk35.h iigs/disk525.h iigs/gsrtc.h iigs/doc5503.h iigs/gsbram.h
+	g++ -Wall -g -O2 -I . -I apple $(WOZCORE_CFLAGS) $(IWMTEST_SRCS) -o tests/test-iwm
+
+test-iwm: tests/test-iwm
+	./tests/test-iwm
+
+gsrom: iigs/gsrom-rom.h
+
+iigs/gsrom-rom.h: iigs-rom3.rom util/gengsrom.pl
+	./util/gengsrom.pl iigs-rom3.rom iigs/gsrom-rom.h
+
+# hd32.rom, mouse.rom, parallel.rom, and sscrom.rom are the card ROMs
+# assembled from apple/hd32rom.s, apple/mouserom.s, apple/parallelrom.s,
+# and apple/sscrom.s (the Super Serial Card). The assembled images are
+# bundled in the tree, so no build needs an assembler; "make firmware"
+# rebuilds them after a source change.
+roms: apple2e.rom disk.rom parallel.rom hd32.rom mouse.rom sscrom.rom iigs/gsrom-rom.h
+	./util/genrom.pl apple2e.rom disk.rom parallel.rom hd32.rom mouse.rom sscrom.rom
 
 # Reassemble the bundled card ROMs. Needs ca65 and ld65 (the cc65 suite).
 # Deliberately not a prerequisite of anything else.
@@ -273,6 +466,8 @@ firmware:
 	ld65 -C apple/mouserom.cfg -o mouse.rom apple/mouserom.o
 	ca65 --cpu 65C02 -l apple/parallelrom.lst -o apple/parallelrom.o apple/parallelrom.s
 	ld65 -C apple/parallelrom.cfg -o parallel.rom apple/parallelrom.o
+	ca65 --cpu 65C02 -l apple/sscrom.lst -o apple/sscrom.o apple/sscrom.s
+	ld65 -C apple/sscrom.cfg -o sscrom.rom apple/sscrom.o
 
 apple/applemmu-rom.h: roms
 
@@ -282,8 +477,10 @@ apple/parallel-rom.h: roms
 
 apple/mouse-rom.h: roms
 
+apple/sscrom-rom.h: roms
+
 clean:
-	rm -f *.o *~ */*.o */*~ testharness.basic testharness.verbose testharness.extended testharness apple/diskii-rom.h apple/applemmu-rom.h apple/parallel-rom.h apple/hd32-rom.h apple/hd32rom.o apple/hd32rom.lst apple/mouse-rom.h apple/mouserom.o apple/mouserom.lst apple/parallelrom.o apple/parallelrom.lst aiie-sdl *.d */*.d $(WOZCORE_OBJS) wozzle/src/*.d
+	rm -f *.o *~ */*.o */*~ testharness.basic testharness.verbose testharness.extended testharness apple/diskii-rom.h apple/applemmu-rom.h apple/parallel-rom.h apple/hd32-rom.h apple/hd32rom.o apple/hd32rom.lst apple/mouse-rom.h apple/sscrom-rom.h apple/sscrom.o apple/sscrom.lst apple/mouserom.o apple/mouserom.lst apple/parallelrom.o apple/parallelrom.lst iigs/gsrom-rom.h aiie-sdl *.d */*.d $(WOZCORE_OBJS) wozzle/src/*.d
 	rm -rf $(TEENSY_BUILD)
 
 # Automatic dependency handling
@@ -291,6 +488,7 @@ clean:
 -include apple/*.d
 -include nix/*.d
 -include sdl/*.d
+-include iigs/*.d
 -include wozzle/src/*.d
 
 %.o: %.cpp

@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #define assert(x)
 #else
+#define FLASHMEM
 #include <stdio.h>
 #include <unistd.h>
 #include <assert.h>
@@ -433,7 +434,7 @@ uint8_t AppleMMU::readDirect(uint16_t address, uint8_t fromPage)
 // RAM there). A side-effect-free twin of the page tables read() and
 // write() use, with the extra dimensions (which aux bank, which language
 // card bank) that the CPU's current switches would otherwise pick.
-bool AppleMMU::debugLocate(uint16_t address, const DebugBank &bank,
+FLASHMEM bool AppleMMU::debugLocate(uint16_t address, const DebugBank &bank,
 			   bool forWrite, uint8_t **ramworks, uint32_t *ramAddr)
 {
   uint8_t hi = address >> 8;
@@ -485,7 +486,7 @@ bool AppleMMU::debugLocate(uint16_t address, const DebugBank &bank,
   return true;
 }
 
-uint8_t AppleMMU::peek(uint16_t address, const DebugBank &bank)
+FLASHMEM uint8_t AppleMMU::peek(uint16_t address, const DebugBank &bank)
 {
   if ((address >> 8) == 0xC0) {
     uint8_t lo = address & 0xFF;
@@ -526,7 +527,7 @@ uint8_t AppleMMU::peek(uint16_t address, const DebugBank &bank)
   return rw ? *rw : g_ram.readByte(ra);
 }
 
-void AppleMMU::poke(uint16_t address, uint8_t v, const DebugBank &bank)
+FLASHMEM void AppleMMU::poke(uint16_t address, uint8_t v, const DebugBank &bank)
 {
   if ((address >> 8) == 0xC0) return;
   if (bank.kind == DBG_BANK_CPU && !intcxrom &&
@@ -1553,25 +1554,7 @@ void AppleMMU::resetRAM()
 	}
       }
 
-      // See if there's an extended 2k ROM for this peripheral (0xC800..0xCFFF)
-      if (slots[slotnum]->hasExtendedRom()) {
-	for (int j=0; j<8; j++) {
-	  // Load each of the 256 byte chunks separately to its own VMRam page
-	  uint16_t slotPage = 0;
-	  if (slotnum == 4) {
-	    slotPage = _pageNumberForRam(0xC8 + j, 2);
-	  } else {
-#ifndef TEENSYDUINO
-	    fprintf(stderr, "ERROR: unsupported extended ROM peripheral in slot %d\n", slotnum);
-	    exit(1);
-#endif
-	  }
-	  if (slotPage) {
-	    uint8_t *p = g_ram.memPtr(slotPage << 8);
-	    slots[slotnum]->loadExtendedRom(p, j * 256);
-	  }
-	}
-      }
+      loadExtendedRom(slotnum);
     }
   }
 
@@ -1596,6 +1579,21 @@ void AppleMMU::setSlot(int8_t slotnum, Slot *peripheral)
     for (int i=0; i<256; i++) {
       g_ram.writeByte( (page0 << 8) + i, tmpBuf[i] );
     }
+    loadExtendedRom(slotnum);
+  }
+}
+
+// A card's 2K ROM for $C800-$CFFF goes in variant 2 of those
+// pages. There's only the one variant, so only one card with a $C800
+// ROM can be installed - the SSC is the only one I've got right
+// now...
+void AppleMMU::loadExtendedRom(int8_t slotnum)
+{
+  if (!slots[slotnum] || !slots[slotnum]->hasExtendedRom())
+    return;
+  for (int j=0; j<8; j++) {
+    uint8_t *p = g_ram.memPtr(_pageNumberForRam(0xC8 + j, 2) << 8);
+    slots[slotnum]->loadExtendedRom(p, j * 256);
   }
 }
 
@@ -1724,7 +1722,8 @@ void AppleMMU::updateMemoryPages()
 
   // A latched card's 2k ROM at C800..CFFF, unless INTCXROM or INTC8ROM
   // puts the internal ROM there.
-  if (slotLatch == 4 && !intcxrom && !intc8rom) {
+  if (slotLatch > 0 && slots[slotLatch] && slots[slotLatch]->hasExtendedRom() &&
+      !intcxrom && !intc8rom) {
     for (int i=0xc8; i <= 0xcf; i++) {
       readPages[i] = _pageNumberForRam(i, 2);
     }

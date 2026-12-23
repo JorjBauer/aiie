@@ -63,7 +63,7 @@
 #define MR_IPRAW      0x03
 #define MR_MACRAW     0x04
 
-Uthernet2::Uthernet2(AppleMMU *mmu)
+Uthernet2::Uthernet2(MMU *mmu)
 {
   this->mmu = mmu;
   memory = new uint8_t[U2_MEM_SIZE];

@@ -553,6 +553,17 @@ void SDLDisplay::cacheDoubleWidePixel(uint16_t x, uint16_t y, uint32_t packedCol
   }
 }
 
+void SDLDisplay::cacheFrame(const uint32_t *rgb, uint16_t w, uint16_t h)
+{
+  uint32_t pw = use8875 ? RA8875_WIDTH : ILI9341_WIDTH;
+  uint32_t ph = use8875 ? RA8875_HEIGHT : ILI9341_HEIGHT;
+  for (uint32_t y = 0; y < ph; y++) {
+    const uint32_t *src = rgb + (size_t)(y * h / ph) * w;
+    for (uint32_t x = 0; x < pw; x++)
+      videoBuffer[y * pw + x] = src[x * w / pw];
+  }
+}
+
 void SDLDisplay::windowResized(uint32_t w, uint32_t h)
 {
   static bool inResize = false;

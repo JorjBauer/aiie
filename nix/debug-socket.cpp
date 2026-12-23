@@ -8,6 +8,7 @@
 #include "sdl-keyboard.h"
 #include "sdl-display.h"
 #include "sdl-mouse.h"
+#include "sdl-printer.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,7 +38,13 @@ DebugSocket::DebugSocket()
   head = tail = NULL;
   newClient = false;
   clientClosed = false;
+  gsBIOSKey = NULL;
   pthread_mutex_init(&lock, NULL);
+}
+
+void DebugSocket::setIIgs(void (*biosKey)(uint8_t))
+{
+  gsBIOSKey = biosKey;
 }
 
 void DebugSocket::listenOn(uint16_t port)
@@ -140,7 +147,7 @@ void DebugSocket::serve()
       if (b < 0) break;
       switch (b) {
       case 'c': case 's': case 'S': case 'h': case 'y':
-      case 'q': case 'p': case '?':
+      case 'q': case 'p': case '?': case 'R':
 	{
 	  char one[2] = { (char)b, 0 };
 	  push(one, 1);
@@ -296,11 +303,16 @@ void DebugSocket::replyf(const char *fmt, ...)
 
 void DebugSocket::prompt()
 {
-  replyf("debug [$%X]> ", g_cpu->pc);
+  if (gsBIOSKey)
+    reply("debug [IIgs]> ");
+  else
+    replyf("debug [$%X]> ", g_cpu->pc);
 }
 
 void DebugSocket::statusLine()
 {
+  if (gsBIOSKey)
+    return;
   uint8_t p = g_cpu->flags;
   replyf("OP: $%02x A: %02x  X: %02x  Y: %02x  PC: $%04x  SP: %02x  Flags: %c%cx%c%c%c%c%c\n",
 	 g_debugger.peek(g_cpu->pc, cpuBank),
@@ -429,6 +441,13 @@ void DebugSocket::handle(char *cmd)
   char buf[256];
   unsigned int val, val2;
   const char *args = cmd + 1;
+
+  // The rest of the commands need the //e's CPU, memory, or keyboard
+  if (gsBIOSKey && !strchr("QqBPR", cmd[0])) {
+    reply("The IIgs only has Q, q, B, P, and R for now\r\n");
+    prompt();
+    return;
+  }
 
   switch (cmd[0]) {
   case 'c': // continue
@@ -735,7 +754,10 @@ void DebugSocket::handle(char *cmd)
 	} else {
 	  c = (uint8_t)*p++;
 	}
-	SDLKeyboard::injectBiosKey(c);
+	if (gsBIOSKey)
+	  gsBIOSKey(c);
+	else
+	  SDLKeyboard::injectBiosKey(c);
 	queued++;
       }
       replyf("%s; queued %u BIOS key%s\r\n",
@@ -765,6 +787,12 @@ void DebugSocket::handle(char *cmd)
       }
       prompt();
     }
+    break;
+
+  case 'R': // the printer's roll saved as PNGs, like S in the SDL window
+    ((SDLPrinter *)g_printer)->savePng();
+    reply("Saved the printer roll (see the log for the page files)\r\n");
+    prompt();
     break;
 
   case 'M': // the emulated mouse, for driving a mouse-only program from a
@@ -851,6 +879,7 @@ void DebugSocket::handle(char *cmd)
       "  K text                 type keystrokes into the //e (\\r \\t \\e \\0 \\\\ \\xHH)\r\n"
       "  B [text]               enter the BIOS, then type into it (\\r \\t \\e \\d \\U \\D \\L \\R \\xHH)\r\n"
       "  P [screen] path        write a PNG of the panel; 'screen' crops to the video area\r\n"
+      "  R                      save the printer's roll to page PNGs and clear it\r\n"
       "  M x y | M +dx +dy      move the emulated mouse (absolute | relative); M d / M u press and release\r\n"
       "  q                      detach; a paused machine resumes\r\n"
       "  Q [y]                  quit the emulator; Q alone asks first\r\n");

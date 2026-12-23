@@ -8,7 +8,7 @@
 #include <stdio.h>
 #endif
 
-#include "applemmu.h"
+#include "mmu.h"
 #include "slot.h"
 
 /* Uthernet2 emulates the Apple-facing side of a W5100-based Ethernet card.
@@ -52,7 +52,7 @@
 
 class Uthernet2 : public Slot {
  public:
-  Uthernet2(AppleMMU *mmu);
+  Uthernet2(MMU *mmu);
   virtual ~Uthernet2();
 
   virtual bool Serialize(int8_t fd);
@@ -88,7 +88,7 @@ class Uthernet2 : public Slot {
   uint16_t computeFSR(uint8_t sock) const;
   uint16_t socketRegBase(uint8_t sock) const;
 
-  AppleMMU *mmu;
+  MMU *mmu;
 
   uint8_t modeRegister;
   uint16_t addressPointer;

@@ -8,6 +8,7 @@
 #include "teensy-keyboard.h"
 #include "teensy-mouse.h"
 #include "teensy-speaker.h"
+#include "teensy-printer.h"
 #include "teensy-paddles.h"
 #include "teensy-filemanager.h"
 #include "teensy-usb.h"
@@ -17,6 +18,10 @@
 #include "smalloc.h"
 // (ESP link is Serial3, a built-in hardware UART - no extra include needed.)
 #include "teensy-uthernet2.h"
+#include "teensy-gs.h"
+#include "teensy-testconsole.h"
+#include "teensy-hangwatch.h"
+#include "biosmachine.h"
 
 //#define DEBUG_TIMING
 
@@ -30,8 +35,10 @@
 #warning "AiiE: performance will improve if you overclock the Teensy to 240MHz or higher"
 #endif
 
-#if F_CPU == 600000000
-#warning "AiiE: if you underclock to 528MHz it will use significantly less power, and still perform perfectly"
+// The //e is fine at 528MHz, and uses less power there, but the IIgs
+// runs slower than real time at anything under 600MHz
+#if F_CPU < 600000000
+#warning "AiiE: the IIgs needs the Teensy at 600MHz"
 #endif
 
 #define RESETPIN 38
@@ -84,8 +91,21 @@ volatile uint16_t currentBatteryReading = 0;
 volatile uint16_t currentBatteryCount = 0;
 volatile uint16_t currentBatterySum = 0;
 
-#define BATTERYMIN 100
+// In practice the r9 is out of power at 3.58V under load (the boost
+// and the ESP-01 sag the cell), so that's our calibrated "empty":
+// 3.58 / 2 / 3.3 * 256 = 139
+#define BATTERYMIN 139
 #define BATTERYMAX 160
+
+// The battery's voltage from the last reading (or 0 before we've read
+// it), and where the low battery warning starts. The boost module
+// holds the Teensy's VIN at 5V, so this is about the cell.
+// In practice the r9 runs out at 3.58V (read under load), so the
+// warning starts at 3.65V, which leaves time to save and shut down.
+// teensy-gs.cpp warns at the same level.
+// voltage.
+static float batteryVolts = 0;
+#define BATTERY_LOW_VOLTS 3.65f
 // how often should we read the battery level?
 #define BATTERYPERIOD (60 * 100000)
 
@@ -150,6 +170,12 @@ static uint8_t usb_scanmap[256] = {
   0, 0, 0, 0, 0, 0 // 250-255
 };
 	
+// The //e's code for a USB keycode, or 0, for the IIgs's keyboard too
+uint8_t usbScancode(uint8_t keycode)
+{
+  return usb_scanmap[keycode];
+}
+
 EXTMEM uint8_t keysPressed[256]; // FIXME: if we need to save RAM, make this bitflags
 
 // Ctrl and Alt state, tracked from the scancodes we forward to the Apple. We use
@@ -207,6 +233,53 @@ void onKeyrelease(uint8_t keycode)
   ((TeensyKeyboard *)g_keyboard)->releasedKey(sc);
 }
 
+// A USB mouse drives the //e's mouse card, as the host's mouse does on
+// SDL
+static void onMouse(int dx, int dy, bool button)
+{
+  if (!g_mouse)
+    return;
+  ((TeensyMouse *)g_mouse)->gotMouseEvent(button, dx, dy);
+  ((TeensyMouse *)g_mouse)->mouseButtonEvent(button);
+}
+
+#ifdef AIIE_TEST_CONSOLE
+FLASHMEM static void tcKeyDown(uint8_t k) { ((TeensyKeyboard *)g_keyboard)->pressedKey(k); }
+FLASHMEM static void tcKeyUp(uint8_t k) { ((TeensyKeyboard *)g_keyboard)->releasedKey(k); }
+FLASHMEM static void tcBiosKey(uint8_t k) { tcKeyDown(k); tcKeyUp(k); }
+
+FLASHMEM static char tcFold(uint8_t c)
+{
+  c &= 0x7F;
+  return (char)(c < 0x20 ? c + 0x40 : c);
+}
+
+FLASHMEM static uint8_t tcText(char out[24][80])
+{
+  static const DebugBank mainBank = { DBG_BANK_MAIN, 0, 1 };
+  static const DebugBank auxBank = { DBG_BANK_AUX, 0, 1 };
+  AppleMMU *mmu = (AppleMMU *)g_vm->getMMU();
+  uint16_t sw = mmu->videoSwitches();
+  bool col80 = sw & S_80COL;
+  uint16_t base = (!col80 && (sw & S_PAGE2) && !(sw & S_80STORE)) ? 0x800 : 0x400;
+  for (uint8_t r = 0; r < 24; r++) {
+    uint16_t row = base + 0x80 * (r & 7) + 0x28 * (r >> 3);
+    for (uint8_t i = 0; i < 40; i++) {
+      if (col80) {
+        out[r][i * 2] = tcFold(mmu->peek(row + i, auxBank));
+        out[r][i * 2 + 1] = tcFold(mmu->peek(row + i, mainBank));
+      } else
+        out[r][i] = tcFold(mmu->peek(row + i, mainBank));
+    }
+  }
+  return col80 ? 80 : 40;
+}
+
+FLASHMEM static double tcSeconds() { return g_cpu->cycles / 1023000.0; }
+FLASHMEM static float tcBattery() { return batteryVolts; }
+static TestConsoleHooks tcHooks;
+#endif
+
 // Pump the input devices once, for blocking loops (e.g. the firmware-update
 // confirmation) that would otherwise starve the USB host of Task() calls and
 // never see a keypress. Mirrors what the main loop does each pass.
@@ -250,6 +323,12 @@ static HardwareSerial &espLink = Serial3;
 void bringUpUthernet()
 {
   if (g_uthernet || !g_slotUthernet) return;
+  bringUpUthernetLink();
+}
+
+FLASHMEM void bringUpUthernetLink()
+{
+  if (g_uthernet) return;
   println(" uthernet");
   espLink.begin(230400);
   // Enlarge the Serial3 receive buffer to hold a full ESP reply frame (~1.6KB).
@@ -273,8 +352,53 @@ void bringUpUthernet()
   g_uthernet->begin();  // joins the AP if credentials were set
 }
 
-void setup()
+// The Teensy core's MPU map gives FlexSPI2 (the PSRAM) a 32MB region
+// of ordinary cacheable memory at $70000000, regardless of how much
+// PSRAM is fitted. The Cortex-M7 reads ahead speculatively from
+// cacheable memory, using whatever address is in a register, even for
+// a load that never runs. If a register holds a number that happens
+// to land past the end of the PSRAM, that read reaches an empty
+// chip's space, and FlexSPI2 holds the bus until its timeout: about
+// 2^30 cycles with the core's settings. Nothing faults; the Teensy
+// just stops. This happened in the IIgs build when its master clock
+// count passed $71000000 * (132.4 emulated seconds) on a board with
+// 16MB fitted.
+//
+// So the part of the region with nothing behind it has to be marked
+// no-access. The M7 never reads ahead from a no-access region, and a
+// real access there faults (with a CrashReport) instead of hanging.
+extern "C" uint8_t external_psram_size;   // in MB; the core's startup.c
+
+FLASHMEM static void fenceEmptyPsram()
 {
+  uint32_t mb = external_psram_size;
+  // MPU regions 14 and 15 (the core uses fewer than 12); each has to be a
+  // power of 2 in size, on a boundary of its size. Two are enough for
+  // PSRAM in 8MB chips (0, 8, 16, or 24MB fitted).
+  int region = 15;
+  for (uint32_t at = mb; at < 32 && region >= 14;) {
+    uint32_t size = 1;
+    while (!(at & size) && at + size * 2 <= 32)
+      size *= 2;
+    // size is now the largest power of 2 (in MB) that starts at "at"
+    uint32_t log2 = 20;
+    for (uint32_t s = size; s > 1; s >>= 1)
+      log2++;
+    SCB_MPU_RBAR = (0x70000000 + (at << 20)) | SCB_MPU_RBAR_REGION(region) | SCB_MPU_RBAR_VALID;
+    SCB_MPU_RASR = SCB_MPU_RASR_TEX(0) | SCB_MPU_RASR_AP(0) | SCB_MPU_RASR_XN |
+      SCB_MPU_RASR_SIZE(log2 - 1) | SCB_MPU_RASR_ENABLE;
+    at += size;
+    region--;
+  }
+  asm volatile("dsb\n isb");
+}
+
+// FLASHMEM: it runs once, and RAM1 is short of room...
+FLASHMEM void setup()
+{
+  hangWatchBoot();   // before anything clears the breadcrumbs (-DAIIE_HANG_WATCH only)
+  fenceEmptyPsram();
+
   // Serial.begin() on Teensy does NOT bring up the USB serial port (that happens
   // automatically at startup) and it ignores the baud -- its ONLY effect is a
   // busy-wait of up to 2 seconds for the host to OPEN the virtual port. Skipping
@@ -325,7 +449,7 @@ void setup()
   analogReadAveraging(4); // ?? dunno if we need this or not.
 
   println("creating virtual hardware");
-  g_speaker = new TeensySpeaker(18, 19); // FIXME abstract constants
+  g_speaker = new TeensySpeaker();
 
   println(" fm");
   // First create the filemanager - the interface to the host file system.
@@ -342,6 +466,35 @@ void setup()
       cf.close();
     }
     CrashReport.clear();
+  }
+
+  // Which machine? The one that ran last, unless the reset button is
+  // held at power on, which resets the pref to the //e. The //e also
+  // starts if the IIgs can't.
+  {
+    TeensyPrefs tp;
+    prefs_t p;
+    bool wantGS = tp.readPrefs(&p) && p.version >= 16 && p.machine == MACHINE_IIGS;
+    pinMode(RESETPIN, INPUT_PULLUP);
+    delay(10);
+    if (wantGS && digitalRead(RESETPIN) == LOW) {
+      println("reset button held: starting the //e");
+      saveMachineChoice(MACHINE_IIE);
+      while (digitalRead(RESETPIN) == LOW)
+        ;
+      wantGS = false;
+    }
+    if (wantGS) {
+      resetButtonDebouncer.attach(RESETPIN);
+      resetButtonDebouncer.interval(5); // ms
+      const char *why = gsSetup();
+      if (!why) {
+        hangWatchStart();
+        return;
+      }
+      print("can't start the IIgs: ");
+      println(why);
+    }
   }
 
   println(" UI");
@@ -381,12 +534,12 @@ void setup()
       if (p.version >= 7)          g_ramworksSize = p.ramworksSize;
       if (p.version >= 13)         g_video7 = p.video7 ? true : false;
       if (p.version >= 15 && p.slotSoundSpeech <= 7) g_slotSoundSpeech = p.slotSoundSpeech;
+      if (p.version >= 17 && p.slotSSC <= 7 && p.slotSSC != 3) g_slotSSC = p.slotSSC;
     }
   }
 
   // Bring up the ESP8266 network co-processor if the Uthernet card is enabled.
-  // The link is half-duplex SoftwareSerial on the free A4/A5 pins:
-  //   ESP TXD -> Teensy pin 19 (we receive), ESP RXD -> Teensy pin 18 (we send).
+  // That link is Serial3.
   // This happens before AppleVM is constructed so the card sees its backend on
   // the first access; if the card is enabled later (from the BIOS) the exit
   // path calls bringUpUthernet() again.
@@ -398,7 +551,26 @@ void setup()
   // video driver, floppy, paddles, whatever).
   println(" vm");
   Serial.flush();
+  // The parallel card's printer (the //e's FX-80) goes out the printer
+  // header, J1-PRTR, to a thermal printer (teensy-printer.cpp)
+  g_printer = new TeensyPrinter();
+
   g_vm = new AppleVM();
+  bios.setMachine((AppleVM *)g_vm);
+  ((AppleVM *)g_vm)->setSaver(writePrefs);
+#ifdef AIIE_TEST_CONSOLE
+  tcHooks.machine = "iie";
+  tcHooks.keyDown = tcKeyDown;
+  tcHooks.keyUp = tcKeyUp;
+  tcHooks.biosKey = tcBiosKey;
+  tcHooks.textScreen = tcText;
+  tcHooks.seconds = tcSeconds;
+  tcHooks.battery = tcBattery;
+  tcHooks.bios = (AppleVM *)g_vm;
+  testConsoleSetHooks(&tcHooks);
+#endif
+  if (gsCanRun())
+    bios.setSwitcher(g_machineSwitcher);
 
   // Now that the VM exists and it has created an MMU, we tell the CPU
   // how to access memory through the MMU.
@@ -422,6 +594,7 @@ void setup()
   usb.init();
   usb.attachKeypress(onKeypress);
   usb.attachKeyrelease(onKeyrelease);
+  usb.attachMouse(onMouse);
 
   // Now that all the virtual hardware is glued together, reset the VM
   println("Resetting VM");
@@ -449,6 +622,8 @@ void setup()
 
   println("free-running");
   Serial.flush();
+
+  hangWatchStart();
 }
 
 // FIXME: move these memory-related functions elsewhere...
@@ -587,6 +762,20 @@ void runMaintenance(uint32_t now)
   }
 }
 
+// The low battery warning flashes twice a second over the bezel. It's
+// drawn only when it turns on or off; a shell redraw (e.g. leaving the BIOS)
+// erases it until the next change.
+static void runBatteryWarning()
+{
+  static int8_t shown = -1;
+  bool low = batteryVolts > 0 && batteryVolts < BATTERY_LOW_VOLTS;
+  int8_t want = (low && ((millis() / 500) & 1)) ? 1 : 0;
+  if (want != shown) {
+    ((TeensyDisplay *)g_display)->drawBatteryWarning(want);
+    shown = want;
+  }
+}
+
 #define TARGET_FPS 30
 void runDisplay(uint32_t now)
 {
@@ -625,6 +814,7 @@ void runDisplay(uint32_t now)
       }
       g_display->blit(); // Blit the whole thing, including UI area
       g_vm->vmdisplay->unlockDisplay();
+      runBatteryWarning();
     }
   }
   
@@ -719,6 +909,14 @@ void runCPU(uint32_t now)
 
 void loop()
 {
+  hangWatchFeed();     // only in -DAIIE_HANG_WATCH builds
+  testConsolePoll();   // only in -DAIIE_TEST_CONSOLE builds
+  if (g_runMachine == MACHINE_IIGS) {
+    gsLoop();
+    return;
+  }
+  hangCrumb(HW_PHASE, HWP_IIE_LOOP);
+
   static uint32_t readingBattery = 0; // set to millis() + a settle time constant when we start reading
   static uint32_t nextReadBattery = micros() + BATTERYPERIOD;
   
@@ -730,6 +928,8 @@ void loop()
     readingBattery = now + 100000; // 100 ms
     if (++currentBatteryCount >= 10) {
       currentBatteryReading = currentBatterySum / currentBatteryCount;
+      // 8-bit readings of half the voltage, against 3.3V
+      batteryVolts = currentBatterySum / (float)currentBatteryCount / 256.0f * 3.3f * 2;
       readingBattery = 0;
       digitalWrite(BATTERYSELECT, false);
       nextReadBattery = now + BATTERYPERIOD;
@@ -759,7 +959,7 @@ void loop()
     wasBios = true;
   } else {
     if (wasBios) {
-      // bios has just exited — do all cleanup before the CPU runs.
+      // bios has just exited - do all cleanup before the CPU runs.
       g_display->clrScr(0x0010);
       g_display->drawString(M_SELECTED, 80, 100, "Resuming...");
       g_display->flush();
@@ -930,6 +1130,8 @@ void readPrefs()
       g_video7 = p.video7 ? true : false;
     if (p.version >= 15 && p.slotSoundSpeech <= 7)
       g_slotSoundSpeech = p.slotSoundSpeech;
+    if (p.version >= 17 && p.slotSSC <= 7 && p.slotSSC != 3)
+      g_slotSSC = p.slotSSC;
 
   } else {
     // Set some defaults!
@@ -952,6 +1154,7 @@ void writePrefs()
   TeensyPrefs np;
   prefs_t p;
 
+  memset(&p, 0, sizeof(p));   // the fields this doesn't set (and reserved)
   p.magic = PREFSMAGIC;
   p.magicFooter = PREFSMAGIC;
   p.prefsSize = sizeof(prefs_t);
@@ -981,6 +1184,7 @@ void writePrefs()
   p.slotMouse = g_slotMouse;
   p.slotMockingboard = g_slotMockingboard;
   p.slotSoundSpeech = g_slotSoundSpeech;
+  p.slotSSC = g_slotSSC;
   p.slotUthernet = g_slotUthernet;
   strncpy(p.wifiSSID, g_wifiSSID, sizeof(p.wifiSSID)); p.wifiSSID[sizeof(p.wifiSSID)-1]=0;
   strncpy(p.wifiPass, g_wifiPass, sizeof(p.wifiPass)); p.wifiPass[sizeof(p.wifiPass)-1]=0;
@@ -990,6 +1194,7 @@ void writePrefs()
 
   p.ramworksSize = g_ramworksSize;
   p.video7 = g_video7 ? 1 : 0;
+  p.machine = MACHINE_IIE;   // only the //e writes these
 
   np.writePrefs(&p);
 }
