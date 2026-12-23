@@ -84,6 +84,9 @@ class GSRTC {
 
   void (*unhandledCommand)(uint8_t cmd);
 
+  bool Serialize(int8_t fd);
+  bool Deserialize(int8_t fd);
+
  protected:
   void transfer(bool isRead);
   void command(uint8_t cmd);

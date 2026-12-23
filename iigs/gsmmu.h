@@ -98,6 +98,15 @@ class GSMMU : public Bus816 {
   // raised, so a WAI wakes.
   void idle(int64_t limit);
 
+  // For saved states: the memory and built-in IIgs peripherals. Not
+  // the cards - so the front end plugs in the same ones we had before
+  // a load, and loads the 65816 first. The game port isn't either,
+  // since it's whatever the user is holding now. If a load fails
+  // partway, then the machine is a mix of the two and needs a cold
+  // start...
+  bool Serialize(int8_t fd);
+  bool Deserialize(int8_t fd);
+
   // Every source holding the IRQ line now, as GSIRQ_ bits
   uint8_t irqSources();
 

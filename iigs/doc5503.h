@@ -64,6 +64,9 @@ class DOC5503 {
   // sample.
   void renderToBuffer(int16_t *buf, int count);
 
+  bool Serialize(int8_t fd);
+  bool Deserialize(int8_t fd);
+
   // The 64K of sound RAM
   uint8_t *ram;
 

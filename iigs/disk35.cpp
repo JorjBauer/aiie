@@ -5,6 +5,9 @@
 #include "gsalloc.h"
 #include "globals.h"
 #include "filemanager.h"
+#include "serialize.h"
+
+#define DISK35MAGIC 0x35
 
 // The 64 disk bytes for 6-bit values, the same table 16-sector 5.25"
 // disks use
@@ -612,4 +615,54 @@ bool Disk35::decodeTrack(uint8_t cyl, uint8_t side, Track *t)
     }
   }
   return ok;
+}
+
+bool Disk35::Serialize(int8_t fd)
+{
+  const char *name = diskName();
+  uint8_t len = strlen(name) < MAXPATH ? strlen(name) : 0;
+
+  if (!flush())
+    return false;
+  serializeMagic(DISK35MAGIC);
+  serialize8(len);
+  if (len && g_filemanager->write(fd, name, len) != len)
+    goto err;
+  serialize8(cylinder);
+  serialize8(head);
+  serialize8(motorOn);
+  serialize8(stepOut);
+  serialize8(switched);
+  serializeMagic(DISK35MAGIC);
+  return true;
+
+ err:
+  return false;
+}
+
+bool Disk35::Deserialize(int8_t fd)
+{
+  char name[MAXPATH];
+  uint8_t len;
+
+  deserializeMagic(DISK35MAGIC);
+  deserialize8(len);
+  if (len >= MAXPATH || (len && g_filemanager->read(fd, name, len) != len))
+    goto err;
+  name[len] = 0;
+  eject();
+  if (len && !insert(name))
+    goto err;
+  deserialize8(cylinder);
+  deserialize8(head);
+  deserialize8(motorOn);
+  deserialize8(stepOut);
+  deserialize8(switched);
+  if (cylinder > 79 || head > 1)
+    goto err;
+  deserializeMagic(DISK35MAGIC);
+  return true;
+
+ err:
+  return false;
 }

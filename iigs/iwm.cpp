@@ -1,6 +1,11 @@
 #include <stddef.h>
+#include <stdio.h>
 
 #include "iwm.h"
+#include "globals.h"
+#include "serialize.h"
+
+#define IWMMAGIC 0x1E
 
 // Mode register bits, Table 7-6 (p. 156)
 #define MODE_LATCH  0x01
@@ -462,4 +467,68 @@ uint8_t IWM::readRegister()
     return v;
   }
   return 0;
+}
+
+bool IWM::Serialize(int8_t fd)
+{
+  serializeMagic(IWMMAGIC);
+  serialize8(q6);
+  serialize8(q7);
+  serialize8(motorOn);
+  serialize8(drive2);
+  serialize8(phases);
+  serialize8(mode);
+  serialize8(sel35);
+  serialize8(sel);
+  serialize8(shift);
+  serialize8(data);
+  serialize8(writing);
+  serialize8(writeShift);
+  serialize8(writeBits);
+  serialize8(bufferFull);
+  serialize8(underrun);
+  serialize64(offAt);
+  serialize64(lastUnit);
+  serialize64(holdUntil);
+  for (int i = 0; i < 2; i++)
+    if (!drive35[i].Serialize(fd) || !drive525[i].Serialize(fd))
+      goto err;
+  serializeMagic(IWMMAGIC);
+  return true;
+
+ err:
+  return false;
+}
+
+bool IWM::Deserialize(int8_t fd)
+{
+  deserializeMagic(IWMMAGIC);
+  deserialize8(q6);
+  deserialize8(q7);
+  deserialize8(motorOn);
+  deserialize8(drive2);
+  deserialize8(phases);
+  deserialize8(mode);
+  deserialize8(sel35);
+  deserialize8(sel);
+  deserialize8(shift);
+  deserialize8(data);
+  deserialize8(writing);
+  deserialize8(writeShift);
+  deserialize8(writeBits);
+  deserialize8(bufferFull);
+  deserialize8(underrun);
+  deserialize64(offAt);
+  deserialize64(lastUnit);
+  deserialize64(holdUntil);
+  for (int i = 0; i < 2; i++) {
+    if (!drive35[i].Deserialize(fd) || !drive525[i].Deserialize(fd))
+      goto err;
+    flushAt[i] = 0;
+  }
+  deserializeMagic(IWMMAGIC);
+  return true;
+
+ err:
+  return false;
 }

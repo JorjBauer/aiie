@@ -1,7 +1,12 @@
 #include <stdio.h>
+#include <string.h>
 
 #include "disk525.h"
 #include "woz-serializer.h"
+#include "globals.h"
+#include "serialize.h"
+
+#define DISK525MAGIC 0x52
 
 // The last quarter track the head can physically seek to (see magnets)
 #define MAX_QUARTER_TRACK ((35 * 2 - 1) * 2)
@@ -147,4 +152,62 @@ void Disk525::magnets(uint8_t on)
     quarterTrack = qt;
     moved();
   }
+}
+
+bool Disk525::Serialize(int8_t fd)
+{
+  const char *name = diskName();
+  uint8_t len = (name && strlen(name) < MAXPATH) ? strlen(name) : 0;
+
+  if (!flush())
+    return false;
+  serializeMagic(DISK525MAGIC);
+  serialize8(len);
+  if (len && g_filemanager->write(fd, name, len) != len)
+    goto err;
+  serialize8(present);
+  serialize8(quarterTrack);
+  serialize64(driveSpinupCell);
+  serialize64(deliveredDiskBits);
+  serialize64(noiseBits);
+  serialize32(noiseState);
+
+  if (disk && !disk->Serialize(fd))
+    goto err;
+  serializeMagic(DISK525MAGIC);
+  return true;
+
+ err:
+  return false;
+}
+
+bool Disk525::Deserialize(int8_t fd)
+{
+  char name[MAXPATH];
+  uint8_t len;
+
+  deserializeMagic(DISK525MAGIC);
+  deserialize8(len);
+  if (len >= MAXPATH || (len && g_filemanager->read(fd, name, len) != len))
+    goto err;
+  name[len] = 0;
+  eject();
+  if (len && !insert(name))
+    goto err;
+  deserialize8(present);
+  deserialize8(quarterTrack);
+  deserialize64(driveSpinupCell);
+  deserialize64(deliveredDiskBits);
+  deserialize64(noiseBits);
+  deserialize32(noiseState);
+  if (quarterTrack > MAX_QUARTER_TRACK)
+    goto err;
+  moved();
+  if (disk && !disk->Deserialize(fd))
+    goto err;
+  deserializeMagic(DISK525MAGIC);
+  return true;
+
+ err:
+  return false;
 }

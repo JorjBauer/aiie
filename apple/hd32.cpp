@@ -111,14 +111,16 @@ bool HD32::Serialize(int8_t fd)
 
 bool HD32::Deserialize(int8_t fd)
 {
+  uint8_t wasEnabled, wasError[2];
+
   deserializeMagic(HD32MAGIC);
 
   deserialize8(driveSelected);
   deserialize8(unitSelected);
   deserialize8(command);
-  deserialize8(enabled);
-  deserialize8(errorState[0]);
-  deserialize8(errorState[1]);
+  deserialize8(wasEnabled);
+  deserialize8(wasError[0]);
+  deserialize8(wasError[1]);
   deserialize16(memBlock[0]);
   deserialize16(memBlock[1]);
   deserialize32(cursor[0]);
@@ -129,9 +131,18 @@ bool HD32::Deserialize(int8_t fd)
   for (int i=0; i<2; i++) {
     char buf[MAXPATH];
     deserializeString(buf);
-    // FIXME: this tromps on error and some other vars ... that we just restored
-    insertDisk(i, (char *)buf);
+    // An empty drive has a NULL or empty string name. If we opened
+    //that, then the file manager would give the same fd to the next
+    //image that's opened...
+    if (buf[0])
+      insertDisk(i, (char *)buf);
+    else
+      ejectDisk(i);
   }
+  // insertDisk() sets these
+  enabled = wasEnabled;
+  errorState[0] = wasError[0];
+  errorState[1] = wasError[1];
 
   deserializeMagic(HD32MAGIC);
   

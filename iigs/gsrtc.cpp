@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 #ifdef TEENSYDUINO
@@ -6,6 +7,10 @@
 
 #include "gsrtc.h"
 #include "gsbram.h"
+#include "globals.h"
+#include "serialize.h"
+
+#define RTCMAGIC 0x33
 
 GSRTC::GSRTC()
 {
@@ -147,4 +152,47 @@ void GSRTC::command(uint8_t cmd)
   state = DONE;
   if (unhandledCommand)
     unhandledCommand(cmd);
+}
+
+bool GSRTC::Serialize(int8_t fd)
+{
+  serializeMagic(RTCMAGIC);
+  serialize8(writeProtect);
+  serialize8(cmdRead);
+  serialize8(index);
+  serialize8(data);
+  serialize8(control);
+  serialize8(state);
+  serialize8(target);
+  if (g_filemanager->write(fd, bram, sizeof(bram)) != (int)sizeof(bram))
+    goto err;
+  serializeMagic(RTCMAGIC);
+  return true;
+
+ err:
+  return false;
+}
+
+bool GSRTC::Deserialize(int8_t fd)
+{
+  uint8_t s, t;
+  deserializeMagic(RTCMAGIC);
+  deserialize8(writeProtect);
+  deserialize8(cmdRead);
+  deserialize8(index);
+  deserialize8(data);
+  deserialize8(control);
+  deserialize8(s);
+  deserialize8(t);
+  if (s > DONE || t > BRAM)
+    goto err;
+  state = (decltype(state))s;
+  target = (decltype(target))t;
+  if (g_filemanager->read(fd, bram, sizeof(bram)) != (int)sizeof(bram))
+    goto err;
+  deserializeMagic(RTCMAGIC);
+  return true;
+
+ err:
+  return false;
 }

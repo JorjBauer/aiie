@@ -56,6 +56,9 @@ class Disk35 {
   // The image's path, or "" if nothing is in the drive
   const char *diskName() { return image ? path : ""; }
 
+  bool Serialize(int8_t fd);
+  bool Deserialize(int8_t fd);
+
   // The sense line for an address (above), at the given 2us cell on
   // the disk's clock
   bool sense(uint8_t addr, int64_t cell);

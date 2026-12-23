@@ -6,7 +6,6 @@
 #include "imagewriter.h"
 #include "applemmu.h"
 
-//* The 2K ROM, assembled from apple/sscrom.s and packaged by util/genrom.pl
 #include "sscrom-rom.h"
 
 // FLASHMEM: the card runs from flash on the Teensy, to keep RAM1's code

@@ -29,6 +29,9 @@ class Disk525 {
   // One of: the image's path, NULL, or ""
   const char *diskName();
 
+  bool Serialize(int8_t fd);
+  bool Deserialize(int8_t fd);
+
   // The four phase lines, one bit each
   void magnets(uint8_t on);
 

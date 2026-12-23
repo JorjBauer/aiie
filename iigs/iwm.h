@@ -61,6 +61,13 @@ class IWM {
   // be written.
   bool flush();
 
+  bool Serialize(int8_t fd);
+  bool Deserialize(int8_t fd);
+
+  // The enabled drive is in write mode so a sector may be half written.
+  // It's best to wait to save a state until this is false...
+  bool writeMode() { return q7 && enabled(); }
+
   // Called every so often (each VBL) to write out a 5.25" disk a second
   // after its drive stops or another drive is selected
   void maintenance();

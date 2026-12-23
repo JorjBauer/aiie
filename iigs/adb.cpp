@@ -1,6 +1,11 @@
+#include <stdio.h>
 #include <string.h>
 
 #include "adb.h"
+#include "globals.h"
+#include "serialize.h"
+
+#define ADBMAGIC 0xAD
 
 ADB::ADB()
 {
@@ -337,4 +342,79 @@ void ADB::keyUp()
 void ADB::setModifiers(uint8_t m)
 {
   modifiers = (modifiers & ~ADBMOD_KEYS) | (m & ADBMOD_KEYS);
+}
+
+bool ADB::Serialize(int8_t fd)
+{
+  serializeMagic(ADBMAGIC);
+  serialize8(modes);
+  serialize8(status);
+  serialize8(keyData);
+  serialize8(keyFull);
+  serialize8(modifiers);
+  serialize8(deskKeysSent);
+  serialize8(cmdLen);
+  serialize8(cmdNeed);
+  serialize8(replyHead);
+  serialize8(replyCount);
+  serialize8(mouseY);
+  serialize8(mouseX);
+  serialize8(mouseFull);
+  serialize8(mouseYNext);
+  serialize8(buttonDown);
+  serialize8(buttonSent);
+  serialize32(pendingX);
+  serialize32(pendingY);
+  for (int i = 0; i < (int)sizeof(config); i++)
+    serialize8(config[i]);
+  for (int i = 0; i < (int)sizeof(syncExtra); i++)
+    serialize8(syncExtra[i]);
+  for (int i = 0; i < (int)sizeof(cmd); i++)
+    serialize8(cmd[i]);
+  for (int i = 0; i < (int)sizeof(reply); i++)
+    serialize8(reply[i]);
+  serializeMagic(ADBMAGIC);
+  return true;
+
+ err:
+  return false;
+}
+
+bool ADB::Deserialize(int8_t fd)
+{
+  deserializeMagic(ADBMAGIC);
+  deserialize8(modes);
+  deserialize8(status);
+  deserialize8(keyData);
+  deserialize8(keyFull);
+  deserialize8(modifiers);
+  deserialize8(deskKeysSent);
+  deserialize8(cmdLen);
+  deserialize8(cmdNeed);
+  deserialize8(replyHead);
+  deserialize8(replyCount);
+  deserialize8(mouseY);
+  deserialize8(mouseX);
+  deserialize8(mouseFull);
+  deserialize8(mouseYNext);
+  deserialize8(buttonDown);
+  deserialize8(buttonSent);
+  deserialize32(pendingX);
+  deserialize32(pendingY);
+  for (int i = 0; i < (int)sizeof(config); i++)
+    deserialize8(config[i]);
+  for (int i = 0; i < (int)sizeof(syncExtra); i++)
+    deserialize8(syncExtra[i]);
+  for (int i = 0; i < (int)sizeof(cmd); i++)
+    deserialize8(cmd[i]);
+  for (int i = 0; i < (int)sizeof(reply); i++)
+    deserialize8(reply[i]);
+  if (cmdLen > sizeof(cmd) || cmdNeed > sizeof(cmd) ||
+      replyHead > sizeof(reply) || replyCount > sizeof(reply))
+    goto err;
+  deserializeMagic(ADBMAGIC);
+  return true;
+
+ err:
+  return false;
 }

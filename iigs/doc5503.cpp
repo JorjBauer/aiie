@@ -1,8 +1,13 @@
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "doc5503.h"
 #include "gsalloc.h"
+#include "globals.h"
+#include "serialize.h"
+
+#define DOCMAGIC 0x55
 
 // The register groups (Hardware Reference p. 110, Table 5-4)
 #define R_FREQLO  0x00
@@ -306,4 +311,51 @@ void DOC5503::renderToBuffer(int16_t *buf, int count)
     buf[i] = last;
   }
   unlockRing();
+}
+
+bool DOC5503::Serialize(int8_t fd)
+{
+  serializeMagic(DOCMAGIC);
+  serialize8(volume);
+  serialize64(passStart);
+  if (g_filemanager->write(fd, ram, 0x10000) != (int)0x10000)
+    goto err;
+  if (g_filemanager->write(fd, regs, sizeof(regs)) != (int)sizeof(regs))
+    goto err;
+  for (int i = 0; i < 32; i++) {
+    serialize32(acc[i]);
+    serialize8(pending[i]);
+  }
+  serializeMagic(DOCMAGIC);
+  return true;
+
+ err:
+  return false;
+}
+
+bool DOC5503::Deserialize(int8_t fd)
+{
+  deserializeMagic(DOCMAGIC);
+  deserialize8(volume);
+  deserialize64(passStart);
+  if (g_filemanager->read(fd, ram, 0x10000) != (int)0x10000)
+    goto err;
+  if (g_filemanager->read(fd, regs, sizeof(regs)) != (int)sizeof(regs))
+    goto err;
+  for (int i = 0; i < 32; i++) {
+    deserialize32(acc[i]);
+    deserialize8(pending[i]);
+  }
+  irqDirty = true;
+  boxSum = boxTime = 0;
+  lockRing();
+  head = tail = 0;
+  playing = false;
+  last = 0;
+  unlockRing();
+  deserializeMagic(DOCMAGIC);
+  return true;
+
+ err:
+  return false;
 }

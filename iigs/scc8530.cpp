@@ -1,7 +1,12 @@
+#include <stdio.h>
 #include <string.h>
 
 #include "scc8530.h"
 #include "serialdevice.h"
+#include "globals.h"
+#include "serialize.h"
+
+#define SCCMAGIC 0x85
 
 #ifdef TEENSYDUINO
 #include <Arduino.h>   // FLASHMEM: polled only while printing
@@ -133,4 +138,43 @@ FLASHMEM void SCC8530::write(uint8_t reg, uint8_t v)
   }
   writeReg(c, c.ptr, v);
   c.ptr = 0;
+}
+
+FLASHMEM bool SCC8530::Serialize(int8_t fd)
+{
+  serializeMagic(SCCMAGIC);
+  serialize8(wr2);
+  serialize8(wr9);
+  for (int c = 0; c < 2; c++) {
+    for (int i = 0; i < 16; i++)
+      serialize8(ch[c].wr[i]);
+    serialize8(ch[c].ptr);
+    serialize16(ch[c].rx);   // -1 is $FFFF
+  }
+  serializeMagic(SCCMAGIC);
+  return true;
+
+ err:
+  return false;
+}
+
+FLASHMEM bool SCC8530::Deserialize(int8_t fd)
+{
+  deserializeMagic(SCCMAGIC);
+  deserialize8(wr2);
+  deserialize8(wr9);
+  for (int c = 0; c < 2; c++) {
+    for (int i = 0; i < 16; i++)
+      deserialize8(ch[c].wr[i]);
+    deserialize8(ch[c].ptr);
+    ch[c].ptr &= 0x0F;
+    uint16_t rx;
+    deserialize16(rx);
+    ch[c].rx = (int16_t)rx;
+  }
+  deserializeMagic(SCCMAGIC);
+  return true;
+
+ err:
+  return false;
 }

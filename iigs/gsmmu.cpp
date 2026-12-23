@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -6,6 +7,9 @@
 #include "physicalspeaker.h"
 #include "slot.h"
 #include "gsalloc.h"
+#include "serialize.h"
+
+#define GSMMUMAGIC 0x65
 
 // bank selector offsets
 #define ROM_BANK_FF 0x30000   // bank $FF's offset in rom[]
@@ -739,4 +743,123 @@ void GSMMU::soundWrite(uint8_t v)
   }
   if (soundctl & 0x20)
     soundaddr++;
+}
+
+bool GSMMU::Serialize(int8_t fd)
+{
+  serializeMagic(GSMMUMAGIC);
+  serialize8(store80);
+  serialize8(ramrd);
+  serialize8(ramwrt);
+  serialize8(intcxrom);
+  serialize8(altzp);
+  serialize8(slotc3rom);
+  serialize8(col80);
+  serialize8(altchar);
+  serialize8(text);
+  serialize8(mixed);
+  serialize8(page2);
+  serialize8(hires);
+  serialize8(dhires);
+  serialize8(lcRam);
+  serialize8(lcBank2);
+  serialize8(lcWrite);
+  serialize8(lcPreWrite);
+  serialize8(shadow);
+  serialize8(cyareg);
+  serialize8(motorsOn);
+  serialize8(newvideo);
+  serialize8(textcol);
+  serialize8(border);
+  serialize8(slotromsel);
+  serialize8(langsel);
+  serialize8(inten);
+  serialize8(intflag);
+  serialize8(diskreg);
+  serialize8(vgcint);
+  serialize8(monochrome);
+  serialize8(soundctl);
+  serialize8(sounddata);
+  serialize8(vblCount);
+  serialize16(soundaddr);
+  serialize32(lastOpcode);
+  serialize64(ticks);
+  serialize64(paddleStart);
+  serialize64(nextEvent);
+  serialize64(line);
+  serialize64(nextSecond);
+  if (g_filemanager->write(fd, fastRam, 16 * 0x10000) != 16 * 0x10000 ||
+      g_filemanager->write(fd, slowRam, 2 * 0x10000) != 2 * 0x10000)
+    goto err;
+  if (!adb.Serialize(fd) || !rtc.Serialize(fd) || !scc.Serialize(fd) ||
+      !doc.Serialize(fd) || !iwm.Serialize(fd))
+    goto err;
+  serializeMagic(GSMMUMAGIC);
+  return true;
+
+ err:
+  return false;
+}
+
+bool GSMMU::Deserialize(int8_t fd)
+{
+  deserializeMagic(GSMMUMAGIC);
+  deserialize8(store80);
+  deserialize8(ramrd);
+  deserialize8(ramwrt);
+  deserialize8(intcxrom);
+  deserialize8(altzp);
+  deserialize8(slotc3rom);
+  deserialize8(col80);
+  deserialize8(altchar);
+  deserialize8(text);
+  deserialize8(mixed);
+  deserialize8(page2);
+  deserialize8(hires);
+  deserialize8(dhires);
+  deserialize8(lcRam);
+  deserialize8(lcBank2);
+  deserialize8(lcWrite);
+  deserialize8(lcPreWrite);
+  deserialize8(shadow);
+  deserialize8(cyareg);
+  deserialize8(motorsOn);
+  deserialize8(newvideo);
+  deserialize8(textcol);
+  deserialize8(border);
+  deserialize8(slotromsel);
+  deserialize8(langsel);
+  deserialize8(inten);
+  deserialize8(intflag);
+  deserialize8(diskreg);
+  deserialize8(vgcint);
+  deserialize8(monochrome);
+  deserialize8(soundctl);
+  deserialize8(sounddata);
+  deserialize8(vblCount);
+  deserialize16(soundaddr);
+  deserialize32(lastOpcode);
+  deserialize64(ticks);
+  deserialize64(paddleStart);
+  deserialize64(nextEvent);
+  deserialize64(line);
+  deserialize64(nextSecond);
+  if (g_filemanager->read(fd, fastRam, 16 * 0x10000) != 16 * 0x10000 ||
+      g_filemanager->read(fd, slowRam, 2 * 0x10000) != 2 * 0x10000)
+    goto err;
+  if (!adb.Deserialize(fd) || !rtc.Deserialize(fd) || !scc.Deserialize(fd) ||
+      !doc.Deserialize(fd) || !iwm.Deserialize(fd))
+    goto err;
+  deserializeMagic(GSMMUMAGIC);
+
+  // The 65816 doesn't save who was holding its IRQ line, so it loads as
+  // held by IRQ816SRC_OTHER. Nothing here would ever let go of that, and we
+  // do know what's really holding it...
+  if (cpu)
+    cpu->deassertIrq(IRQ816SRC_OTHER);
+  updateIrq();
+  return true;
+
+ err:
+  return false;
 }

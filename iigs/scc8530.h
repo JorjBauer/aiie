@@ -32,6 +32,9 @@ class SCC8530 {
   // channel 0 is A (port 1), 1 is B (port 2); NULL disconnects it
   void attach(uint8_t channel, SerialDevice *dev);
 
+  bool Serialize(int8_t fd);
+  bool Deserialize(int8_t fd);
+
  private:
   struct Channel {
     uint8_t wr[16];

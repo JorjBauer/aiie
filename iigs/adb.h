@@ -94,6 +94,9 @@ class ADB {
   // ADBST_MOUSEFULL, ADBST_DATAFULL, and ADBST_KEYFULL bits
   uint8_t irq();
 
+  bool Serialize(int8_t fd);
+  bool Deserialize(int8_t fd);
+
   // Gets each complete command we don't answer yet: the command byte
   // and how many bytes it was in all, data included
   void (*unhandledCommand)(uint8_t cmd, uint8_t len);

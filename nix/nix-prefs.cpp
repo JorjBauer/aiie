@@ -60,9 +60,6 @@ bool NixPrefs::readPrefs(prefs_t *readTo)
   if (readTo->prefsSize != sizeof(prefs_t)) {
     return false;
   }
-  // The fields added since version 14 came out of the reserved space, so
-  // the layout is the same. Whoever reads those fields has to check the
-  // version first.
   if (readTo->version < 14 || readTo->version > PREFSVERSION) {
     return false;
   }
