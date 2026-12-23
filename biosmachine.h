@@ -17,6 +17,7 @@ enum {
   BIOS_NETWORK,       // the Uthernet's NAT and WiFi
   BIOS_SPEED,         // the CPU speed row
   BIOS_ADVANCED,      // the monitor, debug info, and snapshots
+  BIOS_CONTROLPANEL,  // the IIgs's built-in Control Panel
 };
 
 // The different machine VMs this can run (the "machine" byte in prefs_t)
@@ -89,6 +90,8 @@ class BIOSMachine {
   virtual void displayTypeChanged() {};
   // Drop into the machine's monitor (BIOS_ADVANCED)
   virtual void Monitor() {}
+  // Open the Control Panel once the BIOS has closed (BIOS_CONTROLPANEL)
+  virtual void controlPanel() {}
 
   // Save and restore the whole machine (BIOS_ADVANCED)
   virtual bool Suspend(const char *fn) { return false; }

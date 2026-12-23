@@ -55,6 +55,12 @@ class GSBIOSMachine : public BIOSMachine {
   // BIOS from within. Strings should live outside this object.
   void setPanelHelp(const char *line1, const char *line2);
 
+  //* The front end sends Control-Open Apple-Esc itself, because only it knows
+  //* when the BIOS has let go of the keyboard. Without this, the BIOS doesn't
+  //* list the Control Panel.
+  void setPanelOpener(void (*opener)()) { panelOpener = opener; }
+  virtual void controlPanel() { if (panelOpener) panelOpener(); }
+
   virtual bool hasSlotSettings() { return true; }
   virtual uint8_t slotSetting(uint8_t slot);
   virtual uint8_t slotChoiceCount(uint8_t slot);
@@ -84,6 +90,7 @@ class GSBIOSMachine : public BIOSMachine {
   void setSetting(uint8_t slot, uint8_t v);
   uint8_t choiceKind(uint8_t slot, uint8_t choice);
   void (*saver)();
+  void (*panelOpener)();
   const char *panelHelp[2];
   enum { K_35, K_525, K_HD };
   struct Drive {

@@ -210,6 +210,7 @@ enum {
   IT_EJECTBOOT,
   IT_DRIVE,
   IT_CARDS,
+  IT_CONTROLPANEL,
   IT_DISPLAY,
   IT_PADDLES,
   IT_NETWORK,
@@ -269,6 +270,7 @@ static void buildMenu()
   endGroup();
 
   if (machine->hasFeature(BIOS_CARDS)) addItem(IT_CARDS);
+  if (machine->hasFeature(BIOS_CONTROLPANEL)) addItem(IT_CONTROLPANEL);
   if (machine->hasFeature(BIOS_DISPLAY)) addItem(IT_DISPLAY);
   if (machine->hasFeature(BIOS_PADDLES)) addItem(IT_PADDLES);
   if (machine->hasFeature(BIOS_NETWORK)) addItem(IT_NETWORK);
@@ -320,6 +322,7 @@ static const char *itemLabel(uint8_t i)
   case IT_EJECTBOOT: return "Reboot and eject disks";
   case IT_DRIVE:     return machine->driveLabel(menu[i].drive);
   case IT_CARDS:     return machine->hasSlotSettings() ? "Slots..." : "Cards...";
+  case IT_CONTROLPANEL: return "Open IIgs Control Panel";
   case IT_DISPLAY:   return "Display...";
   case IT_PADDLES:   return "Paddles...";
   case IT_NETWORK:   return "Network...";
@@ -883,6 +886,11 @@ uint8_t BIOS::mainAction(int row)
     if (machine->hasSlotSettings())
       gsSnapshotSlots(machine);
     return SCR_CARDS;
+  case IT_CONTROLPANEL:
+    if (cardsConfigChanged) return SCR_MAIN;
+    leaveBIOS();
+    machine->controlPanel();
+    return SCR_DONE;
   case IT_DISPLAY:  return SCR_DISPLAY;
   case IT_PADDLES:  return SCR_PADDLES;
   case IT_NETWORK:  return SCR_NETWORK;
@@ -1297,7 +1305,7 @@ void BIOS::drawPaddles()
   put(4, 13, g_invertPaddleY ? "inverted" : "normal", ST_NORMAL);
 
   put(12, 2, "Move the paddles or", ST_DIM);
-  put(13, 2, "the mouse to test.", ST_DIM);
+  put(13, 2, machine->machineType() == MACHINE_IIGS ? "the joystick to test." : "the mouse to test.", ST_DIM);
   put(19, 2, "Up/Down move, L/R flip. Esc to return.", ST_DIM);
 
   // Draw the target for the paddle position

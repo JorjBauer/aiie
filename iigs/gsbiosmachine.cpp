@@ -26,6 +26,8 @@ FLASHMEM bool GSBIOSMachine::hasFeature(uint8_t f)
 #endif
   if (f == BIOS_CARDS)
     return true;
+  if (f == BIOS_CONTROLPANEL)
+    return panelOpener != NULL;
   if (f == BIOS_NETWORK)
     return u2Card >= 0;
   return f == BIOS_PADDLES && g_paddles != NULL;
@@ -37,6 +39,7 @@ FLASHMEM GSBIOSMachine::GSBIOSMachine(GSMMU *mmu, Cpu816 *cpu, HD32 *hd32)
   this->cpu = cpu;
   this->hd32 = hd32;
   saver = NULL;
+  panelOpener = NULL;
   setPanelHelp("The Control Panel (Control-Open Apple-", "Esc) also changes these settings.");
   nCards = 0;
   u2Card = parCard = -1;
