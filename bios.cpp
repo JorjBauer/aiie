@@ -849,7 +849,7 @@ void BIOS::drawMain()
   else if (hdChanged)
     putCentered(helpRow, "Hard drive changed: reboot to use it", ST_NORMAL);
   else
-    putCentered(helpRow, A_UP A_DN " move   " A_LT A_RT " set   Esc resumes", ST_DIM);
+    putCentered(helpRow, A_UP A_DN " to move   " A_LT A_RT " to set   Esc to resume", ST_DIM);
 
   g_display->flush();
 }
@@ -1016,7 +1016,7 @@ void BIOS::drawCards()
       put((uint8_t)(16 + l), 1, help, ST_DIM);
     put(21, 1, "Up/Down move, L/R or Return change.", ST_DIM);
     if (gsSlotsChanged(machine))
-      bar(ROWS - 1, " Esc restarts the IIgs ");
+      bar(ROWS - 1, " Esc to restart the IIgs ");
     else
       bar(ROWS - 1, " A change restarts the IIgs ");
     g_display->flush();
@@ -1053,8 +1053,8 @@ void BIOS::drawCards()
   put(16, 2, "On RamWorks it is the size in MB.", ST_DIM);
   put(17, 2, "Slot 3 suits only the Uthernet.", ST_DIM);
   put(18, 2, "The mouse and SSC take any other slot.", ST_DIM);
-  put(20, 2, "Up/Down move, L/R or Return set.", ST_DIM);
-  put(21, 2, "Esc returns.", ST_DIM);
+  put(20, 2, "Up/Down to move, L/R or Return to set.", ST_DIM);
+  put(21, 2, "Esc to return.", ST_DIM);
 
   if (cardsConfigChanged)
     bar(ROWS - 1, " Resume is off until a restart ");
@@ -1197,7 +1197,8 @@ void BIOS::drawDisplay()
   put(16, 2, "The cutoff is the brightness at which", ST_DIM);
   put(17, 2, "a B&W pixel is lit; -/+ step it by 16.", ST_DIM);
 
-  put(19, 2, "Up/Down move, L/R set. Esc returns.", ST_DIM);
+  put(19, 2, "Up/Down to move, L/R to set.", ST_DIM);
+  put(20, 2, "Esc to return.", ST_DIM);
   g_display->flush();
 }
 
@@ -1306,7 +1307,8 @@ void BIOS::drawPaddles()
 
   put(12, 2, "Move the paddles or", ST_DIM);
   put(13, 2, machine->machineType() == MACHINE_IIGS ? "the joystick to test." : "the mouse to test.", ST_DIM);
-  put(19, 2, "Up/Down move, L/R flip. Esc to return.", ST_DIM);
+  put(19, 2, "Up/Down to move, L/R to flip.", ST_DIM);
+  put(20, 2, "Esc to return.", ST_DIM);
 
   // Draw the target for the paddle position
   rect(PADBOX_X, PADBOX_Y, PADBOX_W, PADBOX_W, C_BLACK);
@@ -1532,7 +1534,7 @@ void BIOS::drawNetwork()
 #endif
 
   put(21, 2, "Up/Down move, type to edit, Del erases", ST_DIM);
-  put(22, 2, "Esc returns.", ST_DIM);
+  put(22, 2, "Esc to return.", ST_DIM);
   g_display->flush();
 }
 
@@ -1739,12 +1741,13 @@ void BIOS::drawAdvanced()
     put(11, 2, "Dropping to Monitor is the //e native", ST_DIM);
     put(12, 2, "debugger at $FF69, live, no reboot.", ST_DIM);
     put(14, 2, "Some debugging info can be shown in", ST_DIM);
-    put(15, 2, "the bottom-left corner.  L/R pick.", ST_DIM);
+    put(15, 2, "the bottom-left corner.  L/R to pick.", ST_DIM);
     put(17, 2, "A snapshot is the whole machine, saved", ST_DIM);
     put(18, 2, "to disk for restore later.", ST_DIM);
   }
 
-  put(21, 2, "Up/Down move, Return select, Esc back", ST_DIM);
+  put(21, 2, "Up/Down to move, Return to select.", ST_DIM);
+  put(22, 2, "Esc to return.", ST_DIM);
   g_display->flush();
 }
 
@@ -2054,7 +2057,7 @@ void BIOS::drawBrowser()
     put(20, 8, "(type to search)", ST_DIM);
 
   put(21, 2, "Up/Down move, L/R page, Return opens.", ST_DIM);
-  put(22, 2, findText[0] ? "Esc clears the search." : "Esc returns.", ST_DIM);
+  put(22, 2, findText[0] ? "Esc to clear the search." : "Esc to return.", ST_DIM);
   g_display->flush();
 }
 
@@ -2186,10 +2189,7 @@ uint8_t BIOS::machineScreen(bool redraw, int key)
     clear(" MACHINE ");
     snprintf(buf, sizeof(buf), "Restart Aiie as the %s?", toName);
     put(7, 3, buf, ST_NORMAL);
-    snprintf(buf, sizeof(buf), "The %s's settings and disks are", machine->machineName());
-    put(9, 3, buf, ST_NORMAL);
-    put(10, 3, "saved for when you switch back.", ST_NORMAL);
-    put(21, 2, "Return restarts. Esc returns.", ST_DIM);
+    put(21, 2, "Return to restart, Esc to cancel.", ST_DIM);
     g_display->flush();
   }
   return SCR_MACHINE;
